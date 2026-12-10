@@ -1,0 +1,2517 @@
+package com.ganesh.gallery
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+// --------------------------------------------------------------- shared helpers
+
+fun liveKeySet(items: List<MediaItem>): Set<String> {
+    val videoBases = items.filter { it.isVideo }.map { it.baseName.lowercase() }.toSet()
+    return items.filter { !it.isVideo && (it.isLiveCandidate || it.baseName.lowercase() in videoBases) }.map { it.key }.toSet()
+}
+
+fun companionVideo(item: MediaItem, all: List<MediaItem>): MediaItem? =
+    all.firstOrNull { it.isVideo && it.baseName.equals(item.baseName, ignoreCase = true) && it.bucket == item.bucket }
+
+fun filterByLibraryFilter(items: List<MediaItem>, filter: String, ctrl: GalleryController): List<MediaItem> = when (filter) {
+    "Favorites" -> items.filter { ctrl.isFav(it) }
+    "Videos" -> items.filter { it.isVideo }
+    "Live Photos" -> { val lk = liveKeySet(items); items.filter { it.key in lk } }
+    "Screenshots" -> items.filter { it.isScreenshot }
+    "Selfies" -> items.filter { it.isSelfie }
+    "Portraits" -> items.filter { it.isPortraitOrientation }
+    "Panoramas" -> items.filter { it.isPanorama }
+    else -> items
+}
+
+@Composable
+fun SelectionActionBar(
+    ctrl: GalleryController, selectedItems: List<MediaItem>, trashMode: Boolean = false,
+    onFinished: () -> Unit
+) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showAlbumPicker by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var showShare by remember { mutableStateOf(false) }
+    var previewItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewShareItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewAlbumItem by remember { mutableStateOf<MediaItem?>(null) }
+    var showPreviewAlbumPicker by remember { mutableStateOf(false) }
+    var showPreviewShared by remember { mutableStateOf(false) }
+    var showCreateShared by remember { mutableStateOf(false) }
+    val allFav = selectedItems.isNotEmpty() && selectedItems.all { ctrl.isFav(it) }
+    val enabled = selectedItems.isNotEmpty()
+
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(32.dp)).liquidGlass(RoundedCornerShape(32.dp), ctrlPalette(), elevated = true)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
+    ) {
+        @Composable fun BarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color, enabled: Boolean = true, onClick: () -> Unit) {
+            val barHaptic = LocalHapticFeedback.current
+            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled && selectedItems.isNotEmpty()) {
+                    barHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick()
+                }.padding(horizontal = 8.dp, vertical = 4.dp).alphaIf(!enabled || selectedItems.isEmpty())) {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(23.dp))
+                Text(label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (trashMode) {
+            BarAction(Icons.Filled.Restore, "Recover", palette.textPrimary) {
+                ctrl.restoreFromTrash(selectedItems.map { it.key }); onFinished()
+            }
+            BarAction(Icons.Filled.DeleteForever, "Delete", palette.red) { confirmDelete = true }
+        } else {
+            BarAction(Icons.Filled.Share, "Share", palette.blue) { showShare = true }
+            BarAction(if (allFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
+                if (allFav) Color(0xFFFF2D55) else palette.textPrimary) {
+                selectedItems.forEach { ctrl.setFav(it, !allFav) }
+                ctrl.showToast(if (allFav) "Removed from Favorites" else "Added to Favorites")
+                onFinished()
+            }
+            BarAction(Icons.Filled.CreateNewFolder, "Album", palette.textPrimary) { showAlbumPicker = true }
+            BarAction(Icons.Filled.GridOn, "Collage", palette.textPrimary) {
+                ctrl.collageItems = selectedItems; onFinished()
+            }
+            BarAction(Icons.Filled.Delete, "Delete", palette.red) { confirmDelete = true }
+        }
+    }
+    if (showShare) {
+        ShareSheet(ctrl, selectedItems,
+            onDismiss = { showShare = false },
+            onAddToAlbum = { showShare = false; showAlbumPicker = true },
+            onAddSharedAlbum = { showShare = false; showCreateShared = true })
+    }
+    if (showCreateShared) {
+        CreateAlbumDialog(onDismiss = { showCreateShared = false },
+            onCreate = { name ->
+                showCreateShared = false
+                ctrl.createAlbum(name, selectedItems.map { it.key }); ctrl.setAlbumShared(name, true)
+                toast(ctx, "Added to shared album $name"); onFinished()
+            })
+    }
+    if (showAlbumPicker) {
+        AlbumPickerSheet(ctrl, selectedItems) { showAlbumPicker = false; onFinished() }
+    }
+    if (confirmDelete) {
+        GlassConfirmDialog(
+            title = if (trashMode) "Delete Permanently?" else "Delete Photos?",
+            message = if (trashMode) "These ${selectedItems.size} item(s) will be permanently deleted from your device. This can't be undone."
+            else "${selectedItems.size} item(s) will move to Recently Deleted. They'll stay there for 30 days.",
+            confirmLabel = if (trashMode) "Delete" else "Delete",
+            destructive = true,
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                if (trashMode) ctrl.requestPermanentDelete?.invoke(selectedItems) ?: ctrl.showToast("Can't delete these items")
+                else ctrl.moveToTrash(selectedItems)
+                onFinished()
+            }
+        )
+    }
+}
+
+private fun Modifier.alphaIf(cond: Boolean): Modifier = if (cond) this.alpha(0.35f) else this
+
+@Composable
+private fun ctrlPalette() = LocalIosPalette.current
+
+fun mediaForSharing(ctx: android.content.Context, items: List<MediaItem>): List<MediaItem> {
+    if (items.none { it.isDemo }) return items
+    return items.mapNotNull { item ->
+        if (!item.isDemo) item else {
+            val bmp = PhotoRepository.loadBitmap(ctx, item, 1400) ?: return@mapNotNull null
+            val uri = shareUriFile(ctx, bmp) ?: return@mapNotNull null
+            item.copy(uri = uri, demoSeed = null)
+        }
+    }
+}
+
+@Composable
+fun AlbumPickerSheet(ctrl: GalleryController, items: List<MediaItem>, onDismiss: () -> Unit) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    var showCreate by remember { mutableStateOf(false) }
+    GlassSheet(onDismiss) {
+        Text("Add to Album", color = palette.textPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text("${items.size} photo(s) selected", color = palette.textSecondary, fontSize = 14.sp)
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            ctrl.albums.forEach { album ->
+                val covers = ctrl.albumItems(album).take(1)
+                val already = items.all { it.key in album.keys }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable { ctrl.addKeysToAlbum(album.name, items.map { it.key }); toast(ctx, "Added to ${album.name}"); onDismiss() }
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp))) {
+                        if (covers.isNotEmpty()) MediaThumb(covers.first(), Modifier.fillMaxSize())
+                        else Box(Modifier.fillMaxSize().background(palette.surfaceElevated), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Photo, contentDescription = null, tint = palette.textSecondary)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(album.name, color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${album.keys.size} photos", color = palette.textSecondary, fontSize = 13.sp)
+                    }
+                    if (already) Icon(Icons.Filled.Check, contentDescription = "Already in album", tint = palette.blue)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { showCreate = true }.padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(palette.blue.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Add, contentDescription = "New Album", tint = palette.blue)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("New Album", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+    if (showCreate) {
+        CreateAlbumDialog(
+            onDismiss = { showCreate = false },
+            onCreate = { name ->
+                showCreate = false
+                ctrl.createAlbum(name, items.map { it.key })
+                toast(ctx, "Added to $name"); onDismiss()
+            }
+        )
+    }
+}
+
+@Composable
+fun CreateAlbumDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit, initial: String = "", title: String = "New Album") {
+    val palette = LocalIosPalette.current
+    var name by remember { mutableStateOf(initial) }
+    GlassDialog(onDismiss) {
+        Text(title, color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        GlassTextField(name, { name = it }, "Album name", Modifier.fillMaxWidth())
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassPillButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+            LiquidGlassPillButton(onClick = { if (name.isNotBlank()) onCreate(name.trim()) }, modifier = Modifier.weight(1f),
+                tintColor = if (name.isBlank()) null else palette.blue) {
+                Text(if (title == "New Album") "Create" else "Save", color = if (name.isBlank()) palette.textSecondary else Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------- Library
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LibraryScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var selectionMode by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMenu by remember { mutableStateOf(false) }
+    var previewItem by remember { mutableStateOf<MediaItem?>(null) }
+    var shareItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewAlbumItem by remember { mutableStateOf<MediaItem?>(null) }
+    var showPreviewAlbumPicker by remember { mutableStateOf(false) }
+    var showPreviewShared by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val showCompact by remember { derivedStateOf { listState.firstVisibleItemIndex > 1 } }
+    var cols by remember { mutableIntStateOf(ctrl.gridCols) }
+    LaunchedEffect(ctrl.gridCols) { cols = ctrl.gridCols }
+
+    val visible = ctrl.visibleItems()
+    val items = remember(visible, ctrl.libraryFilter, ctrl.favVersion) { filterByLibraryFilter(visible, ctrl.libraryFilter, ctrl) }
+    val liveKeys = remember(items) { liveKeySet(items) }
+    val scope = rememberCoroutineScope()
+    // Live pinch-to-resize (iOS style): thumbs scale continuously under the fingers
+    // while pinching; on release the column count snaps to nearest (2..6) with a
+    // compensated settle so apparent thumb size doesn't jump.
+    var pinchAcc by remember { mutableFloatStateOf(1f) }
+    var pinchStartCols by remember { mutableIntStateOf(cols) }
+    var liveScaleF by remember { mutableFloatStateOf(1f) }
+    var pinchOrigin by remember { mutableStateOf(TransformOrigin(0.5f, 0.5f)) }
+    var pinchSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    var endJob by remember { mutableStateOf<Job?>(null) }
+    var pinchActive by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth()
+                .onSizeChanged { pinchSize = it }
+                .pointerInput(Unit) {
+                    // Live pinch-to-resize, detected in the Initial pass so the grid's
+                    // own scrolling cannot swallow two-finger gestures before we see them.
+                    // Fingers apart (zoom in)     -> thumbnails LARGER  (fewer columns)
+                    // Fingers together (zoom out) -> thumbnails SMALLER (more columns)
+                    fun settlePinch() {
+                        val startCols = pinchStartCols.toFloat()
+                        val effCols = (startCols / pinchAcc).coerceIn(2f, 6f)
+                        val newCols = kotlin.math.round(effCols).toInt().coerceIn(2, 6)
+                        // settle scale keeps apparent thumb size continuous across the snap
+                        val settle = (pinchAcc * newCols / startCols).coerceIn(0.55f, 1.8f)
+                        cols = newCols
+                        ctrl.setGridColumns(newCols)
+                        liveScaleF = settle
+                        pinchAcc = 1f
+                        pinchActive = false
+                        settleJob?.cancel()
+                        settleJob = scope.launch {
+                            val steps = 10
+                            for (i in 1..steps) {
+                                val t = i.toFloat() / steps
+                                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                                liveScaleF = settle + (1f - settle) * eased
+                                delay(16)
+                            }
+                            liveScaleF = 1f
+                        }
+                    }
+                    awaitPointerEventScope {
+                        var active = false
+                        var prevDist = 0f
+                        while (true) {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val pressed = event.changes.filter { it.pressed }
+                            if (!active && pressed.size >= 2) {
+                                active = true
+                                pinchActive = true
+                                settleJob?.cancel()
+                                endJob?.cancel()
+                                pinchStartCols = cols
+                                pinchAcc = 1f
+                                liveScaleF = 1f
+                                val a = pressed[0].position; val b = pressed[1].position
+                                prevDist = kotlin.math.hypot(a.x - b.x, a.y - b.y)
+                                event.changes.forEach { it.consume() }
+                            } else if (active && pressed.size >= 2) {
+                                val a = pressed[0].position; val b = pressed[1].position
+                                val dist = kotlin.math.hypot(a.x - b.x, a.y - b.y)
+                                if (dist > 0f && prevDist > 0f) {
+                                    // zoom > 1 = fingers apart = zoom in = larger thumbnails
+                                    val zoom = dist / prevDist
+                                    val minAcc = pinchStartCols / 6f
+                                    val maxAcc = pinchStartCols / 2f
+                                    pinchAcc = (pinchAcc * zoom).coerceIn(minAcc, maxAcc)
+                                    liveScaleF = pinchAcc
+                                    var cx = 0f; var cy = 0f
+                                    for (c in pressed) { cx += c.position.x; cy += c.position.y }
+                                    cx /= pressed.size; cy /= pressed.size
+                                    if (pinchSize.width > 0 && pinchSize.height > 0) {
+                                        pinchOrigin = TransformOrigin(
+                                            (cx / pinchSize.width).coerceIn(0f, 1f),
+                                            (cy / pinchSize.height).coerceIn(0f, 1f)
+                                        )
+                                    }
+                                }
+                                prevDist = dist
+                                event.changes.forEach { it.consume() }
+                            } else if (active && pressed.size < 2) {
+                                active = false
+                                settlePinch()
+                            }
+                        }
+                    }
+                }
+        ) {
+            // soft gradient behind the overlaid title/buttons (image 2)
+            Box(
+                Modifier.fillMaxWidth().height(140.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.40f), Color.Transparent)))
+            )
+            if (ctrl.loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        androidx.compose.material3.CircularProgressIndicator(color = palette.blue)
+                        Spacer(Modifier.height(14.dp))
+                        Text("Loading Library…", color = palette.textSecondary, fontSize = 15.sp)
+                    }
+                }
+            } else {
+                MediaGrid(
+                    items = items, columns = cols, grouping = ctrl.grouping, showHeaders = ctrl.grouping != "All",
+                    selectionMode = selectionMode, selected = selected, liveKeys = liveKeys,
+                    listState = listState, showScrubber = true,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = liveScaleF; scaleY = liveScaleF
+                        transformOrigin = pinchOrigin
+                    },
+                    onHeroTap = { item, rect -> ctrl.heroKey = item.key; ctrl.heroRect = rect },
+                    emptyContent = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(56.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text("No Photos or Videos", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Text("Photos and videos in your library will appear here.", color = palette.textSecondary, fontSize = 14.sp)
+                            Spacer(Modifier.height(14.dp))
+                            LiquidGlassPillButton(onClick = { ctrl.requestPermission?.invoke() }) {
+                                Text("Allow Photo Access", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    },
+                    onTap = { item ->
+                        if (selectionMode) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selected = selected.toggle(item.key)
+                        } else ctrl.openViewer(items, items.indexOfFirst { it.key == item.key }.coerceAtLeast(0))
+                    },
+                    onLongPress = { item -> previewItem = item }
+                )
+            }
+            // ── overlaid header: big title over photos + filter / Select pills ──
+            Column(Modifier.fillMaxSize()) {
+                Column(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    if (selectionMode) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.42f))
+                                    .clickable { selectionMode = false; selected = emptySet() }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) { Text("Cancel", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                            Spacer(Modifier.weight(1f))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.42f))
+                                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                            ) {
+                                Text(if (selected.isEmpty()) "Select Items" else "${selected.size} Selected", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.42f))
+                                    .clickable { selected = items.map { it.key }.toSet() }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) { Text("All", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    } else {
+                        val titleAlpha by androidx.compose.animation.core.animateFloatAsState(if (showCompact) 0f else 1f, androidx.compose.animation.core.tween(180), label = "libTitleAlpha")
+                        val titleHeight by androidx.compose.animation.core.animateDpAsState(if (showCompact) 0.dp else 54.dp, androidx.compose.animation.core.spring(), label = "libTitleHeight")
+                        Box(Modifier.height(titleHeight).graphicsLayer { alpha = titleAlpha }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Library", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    items.firstOrNull()?.let { fmtDateShort(it.dateTakenMs) } ?: formattedLibraryTitle(items),
+                                    color = Color.White.copy(alpha = 0.88f), fontSize = 13.sp
+                                )
+                            }
+                            if (ctrl.libraryFilter != "All") {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.45f))
+                                        .clickable { ctrl.applyLibraryFilter("All") }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) { Text(ctrl.libraryFilter, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Box(
+                                Modifier.size(42.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .clickable { showMenu = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.Tune, contentDescription = "Sort and filter", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.42f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(50))
+                                    .clickable { selectionMode = true }
+                                    .padding(horizontal = 20.dp, vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Select", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                            }
+                    androidx.compose.animation.AnimatedVisibility(visible = showCompact) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.42f))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(50))
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Library", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(10.dp))
+                            Text(items.firstOrNull()?.let { fmtDateShort(it.dateTakenMs) } ?: "", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+                            Spacer(Modifier.weight(1f))
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                                    .clickable { showMenu = true },
+                                contentAlignment = Alignment.Center
+                            ) { Icon(Icons.Filled.Tune, contentDescription = "Sort and filter", tint = Color.White, modifier = Modifier.size(16.dp)) }
+                            Spacer(Modifier.width(8.dp))
+                            Text("Select", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.16f))
+                                    .clickable { selectionMode = true }.padding(horizontal = 14.dp, vertical = 7.dp))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    if (!ctrl.hasAccess && !ctrl.loading) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp)).liquidGlass(RoundedCornerShape(20.dp), palette, elevated = true)
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = palette.blue, modifier = Modifier.size(26.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(if (ctrl.useDemo) "You're browsing sample photos" else "Photos access is off", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Allow access to see your real library, or pick specific photos.", color = palette.textSecondary, fontSize = 13.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Allow", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { ctrl.requestPermission?.invoke() }.padding(6.dp))
+                                Text("Pick…", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { ctrl.requestPickPhotos?.invoke() }.padding(6.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (selectionMode) {
+            SelectionActionBar(ctrl, items.filter { it.key in selected }) { selectionMode = false; selected = emptySet() }
+            Spacer(Modifier.height(84.dp))
+        }
+    }
+
+    previewItem?.let { item ->
+        PhotoPreviewOverlay(
+            item = item, isFav = ctrl.isFav(item),
+            companionItem = if (!item.isVideo) companionVideo(item, ctrl.allItems) else null,
+            onDismiss = { previewItem = null },
+            onShare = { previewItem = null; previewAlbumItem = item; shareItem = item },
+            onFavoriteToggle = { ctrl.setFav(item, !ctrl.isFav(item)); previewItem = null },
+            onDelete = { ctrl.moveToTrash(listOf(item)); previewItem = null },
+            onSelect = { selectionMode = true; selected = setOf(item.key); previewItem = null },
+            onInfo = { previewItem = null; ctrl.openViewer(items, items.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+        )
+    }
+    shareItem?.let { item ->
+        ShareSheet(ctrl, listOf(item),
+            onDismiss = { shareItem = null },
+            onAddToAlbum = { shareItem = null; showPreviewAlbumPicker = true },
+            onAddSharedAlbum = { shareItem = null; showPreviewShared = true })
+    }
+    if (showPreviewAlbumPicker) {
+        previewAlbumItem?.let { item -> AlbumPickerSheet(ctrl, listOf(item)) { showPreviewAlbumPicker = false } }
+    }
+    if (showPreviewShared) {
+        previewAlbumItem?.let { item ->
+            CreateAlbumDialog(onDismiss = { showPreviewShared = false },
+                onCreate = { name ->
+                    showPreviewShared = false
+                    ctrl.createAlbum(name, listOf(item.key)); ctrl.setAlbumShared(name, true)
+                    toast(ctx, "Added to shared album $name")
+                })
+        }
+    }
+
+    if (showMenu) {
+        AnchoredPopover(onDismiss = { showMenu = false }, topPadding = 78.dp, endPadding = 14.dp, startPadding = 14.dp, width = 300.dp) {
+            val palette2 = LocalIosPalette.current
+            Text("Library Options", color = palette2.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("SORT BY", color = palette2.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                MenuRow(Icons.Filled.ArrowDownward, "Newest First", checked = ctrl.sortDesc) { ctrl.applySortDesc(true) }
+                MenuRow(Icons.Filled.ArrowUpward, "Oldest First", checked = !ctrl.sortDesc) { ctrl.applySortDesc(false) }
+                Spacer(Modifier.height(10.dp))
+                Text("FILTER", color = palette2.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                listOf("All", "Favorites", "Videos", "Live Photos", "Screenshots", "Selfies", "Portraits", "Panoramas").forEach { f ->
+                    MenuRow(null, if (f == "All") "All Photos" else f, checked = ctrl.libraryFilter == f) { ctrl.applyLibraryFilter(f) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("DISPLAY", color = palette2.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                MenuRow(Icons.Filled.ZoomIn, "Larger Thumbnails", subtitle = "$cols across") { if (cols > 2) { cols -= 1; ctrl.setGridColumns(cols) } }
+                MenuRow(Icons.Filled.ZoomOut, "Smaller Thumbnails", subtitle = "$cols across") { if (cols < 6) { cols += 1; ctrl.setGridColumns(cols) } }
+                MenuRow(Icons.Filled.PhotoLibrary, "Selected Photos Album", subtitle = "Items marked Hidden ${if (ctrl.showHiddenAlbum) "shown" else "hidden"}") { }
+                MenuRow(Icons.Filled.VisibilityOff, "Show Hidden Album", subtitle = if (ctrl.showHiddenAlbum) "On — appear in Collections" else "Off", checked = ctrl.showHiddenAlbum) { ctrl.applyShowHiddenAlbum(!ctrl.showHiddenAlbum) }
+                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("GROUPING", color = palette2.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                MenuRow(null, "Years", checked = ctrl.grouping == "Years") { ctrl.applyGrouping("Years") }
+                MenuRow(null, "Months", checked = ctrl.grouping == "Months") { ctrl.applyGrouping("Months") }
+                MenuRow(null, "Days", checked = ctrl.grouping == "Days") { ctrl.applyGrouping("Days") }
+                MenuRow(null, "All Photos", checked = ctrl.grouping == "All") { ctrl.applyGrouping("All") }
+                MenuRow(Icons.Filled.Slideshow, "Play Slideshow", subtitle = "Shuffle all photos") { showMenu = false; ctrl.startSlideshow(items.shuffled(), ctrl.libraryFilter) }
+                MenuRow(Icons.Filled.Checklist, "Select Photos") { showMenu = false; selectionMode = true }
+                if (!ctrl.hasAccess) {
+                    MenuRow(Icons.Filled.Lock, "Allow Photo Access") { showMenu = false; ctrl.requestPermission?.invoke() }
+                    MenuRow(Icons.Filled.Photo, "Pick Photos…") { showMenu = false; ctrl.requestPickPhotos?.invoke() }
+                }
+                MenuRow(Icons.Filled.Settings, "Photos Settings") { showMenu = false; ctrl.showSettings = true }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+private fun formattedLibraryTitle(items: List<MediaItem>): String = if (items.isEmpty()) "Library" else "${items.size} Photos"
+
+private fun Set<String>.toggle(k: String): Set<String> = if (k in this) this - k else this + k
+
+// --------------------------------------------------------------- Collections
+
+data class TripGroup(val title: String, val items: List<MediaItem>)
+data class MemoryCard(val title: String, val subtitle: String, val items: List<MediaItem>)
+
+fun computeTrips(items: List<MediaItem>): List<TripGroup> {
+    if (items.isEmpty()) return emptyList()
+    val groups = mutableListOf<MutableList<MediaItem>>()
+    var cur = mutableListOf<MediaItem>()
+    for ((i, it) in items.withIndex()) {
+        if (i == 0) { cur += it; continue }
+        val prev = items[i - 1]
+        val gapDays = abs(it.dateTakenMs - prev.dateTakenMs) / 86400000L
+        if (it.bucket != prev.bucket || gapDays > 4) { if (cur.isNotEmpty()) groups += cur; cur = mutableListOf() }
+        cur += it
+    }
+    if (cur.isNotEmpty()) groups += cur
+    return groups.filter { it.size >= 2 }.take(8).map { g ->
+        val sorted = g.sortedBy { it.dateTakenMs }
+        val range = if (fmtDateShort(sorted.first().dateTakenMs) == fmtDateShort(sorted.last().dateTakenMs))
+            fmtDateShort(sorted.first().dateTakenMs)
+        else "${fmtDateShort(sorted.first().dateTakenMs)} – ${fmtDateShort(sorted.last().dateTakenMs)}"
+        TripGroup("${sorted.first().bucket} • $range", g)
+    }
+}
+
+fun computeMemories(ctrl: GalleryController, visible: List<MediaItem>): List<MemoryCard> {
+    val out = mutableListOf<MemoryCard>()
+    val now = Calendar.getInstance()
+    val onThisDay = visible.filter {
+        val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }
+        c.get(Calendar.MONTH) == now.get(Calendar.MONTH) && c.get(Calendar.DAY_OF_MONTH) == now.get(Calendar.DAY_OF_MONTH) &&
+            c.get(Calendar.YEAR) < now.get(Calendar.YEAR)
+    }
+    if (onThisDay.isNotEmpty()) {
+        val yearsAgo = now.get(Calendar.YEAR) - Calendar.getInstance().apply { timeInMillis = onThisDay.first().dateTakenMs }.get(Calendar.YEAR)
+        out += MemoryCard("On This Day", "$yearsAgo year(s) ago • ${onThisDay.size} photos", onThisDay)
+    }
+    val lastMonth = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+    val lm = visible.filter {
+        val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }
+        c.get(Calendar.YEAR) == lastMonth.get(Calendar.YEAR) && c.get(Calendar.MONTH) == lastMonth.get(Calendar.MONTH)
+    }
+    if (lm.isNotEmpty()) out += MemoryCard("Last Month", monthLabel(lm.first().dateTakenMs), lm)
+    val favs = visible.filter { ctrl.isFav(it) }
+    if (favs.isNotEmpty()) out += MemoryCard("Favorite Memories", "${favs.size} favorites", favs)
+    val weekAgo = System.currentTimeMillis() - 7 * 86400000L
+    val recent = visible.filter { it.dateTakenMs >= weekAgo }
+    if (recent.isNotEmpty()) out += MemoryCard("Recent Days", "The past week", recent)
+    computeTrips(visible).take(2).forEach { t -> out += MemoryCard(t.title.substringBefore(" •"), t.title.substringAfter(" •", "") + " • ${t.items.size}", t.items) }
+    if (out.isEmpty() && visible.isNotEmpty()) out += MemoryCard("All Memories", "${visible.size} photos", visible.take(24))
+    return out
+}
+
+data class MediaChip(
+    val title: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val items: List<MediaItem>,
+    val locked: Boolean = false
+)
+
+@Composable
+fun MediaChipView(chip: MediaChip, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val palette = LocalIosPalette.current
+    val empty = chip.items.isEmpty()
+    val chipHaptic = LocalHapticFeedback.current
+    val chipInteraction = remember { MutableInteractionSource() }
+    val chipPressed by chipInteraction.collectIsPressedAsState()
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp))
+            .background(if (palette.isDark) palette.surfaceElevated else palette.surface)
+            .graphicsLayer {
+                val s = if (chipPressed) 0.97f else 1f
+                scaleX = s; scaleY = s
+            }
+            .clickable(interactionSource = chipInteraction, indication = null) {
+                chipHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 13.dp)
+            .alphaIf(empty),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(chip.icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(chip.title, color = palette.textPrimary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (chip.locked && !empty) {
+            Icon(Icons.Filled.Lock, contentDescription = "Locked", tint = palette.textSecondary.copy(alpha = 0.7f), modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+fun RecentDayCard(date: java.time.LocalDate, dayItems: List<MediaItem>, onClick: () -> Unit) {
+    val label = remember(date) {
+        val today = java.time.LocalDate.now()
+        when (date) {
+            today -> "Saved Today"
+            today.minusDays(1) -> "Yesterday"
+            else -> java.time.format.DateTimeFormatter.ofPattern("EEEE").format(date)
+        }
+    }
+    val dayInteraction = remember { MutableInteractionSource() }
+    val dayPressed by dayInteraction.collectIsPressedAsState()
+    Box(
+        Modifier.width(262.dp).height(196.dp)
+            .graphicsLayer {
+                val s = if (dayPressed) 0.97f else 1f
+                scaleX = s; scaleY = s
+            }
+            .clip(RoundedCornerShape(24.dp)).clickable(interactionSource = dayInteraction, indication = null) { onClick() }
+    ) {
+        MediaThumb(dayItems.first(), Modifier.fillMaxSize(), requestPx = 560)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)), startY = 260f)))
+        Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                dayItems.take(4).forEach { mini ->
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(9.dp))) {
+                        MediaThumb(mini, Modifier.fillMaxSize(), requestPx = 160)
+                        Box(
+                            Modifier.align(Alignment.TopStart).padding(3.dp).clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) { Text("${date.dayOfMonth}", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(label, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun AlbumCardView(tile: AlbumTileData, modifier: Modifier = Modifier) {
+    val palette = LocalIosPalette.current
+    val covers = tile.items.take(4)
+    val albumInteraction = remember { MutableInteractionSource() }
+    val albumPressed by albumInteraction.collectIsPressedAsState()
+    Box(
+        modifier.width(152.dp).height(152.dp)
+            .graphicsLayer {
+                val s = if (albumPressed) 0.97f else 1f
+                scaleX = s; scaleY = s
+            }
+            .clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated)
+            .then(
+                if (tile.onLong != null) Modifier.combinedLongClick(tile.onLong, interaction = albumInteraction) { tile.onClick() }
+                else Modifier.clickable(interactionSource = albumInteraction, indication = null) { tile.onClick() }
+            )
+    ) {
+        if (covers.size >= 4) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[0], Modifier.fillMaxSize(), 200) }
+                    Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[1], Modifier.fillMaxSize(), 200) }
+                }
+                Row(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[2], Modifier.fillMaxSize(), 200) }
+                    Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[3], Modifier.fillMaxSize(), 200) }
+                }
+            }
+        } else if (covers.isNotEmpty()) {
+            MediaThumb(covers.first(), Modifier.fillMaxSize(), 320)
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(tile.icon ?: Icons.Filled.Photo, contentDescription = null, tint = palette.blue, modifier = Modifier.size(32.dp))
+            }
+        }
+        if (covers.isNotEmpty()) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)), startY = 220f)))
+        }
+        Text(
+            tile.title,
+            color = if (covers.isNotEmpty()) Color.White else palette.textPrimary,
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.BottomStart).padding(11.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun CollectionsScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val visible = ctrl.visibleItems()
+    val memories = remember(visible, ctrl.favVersion) { computeMemories(ctrl, visible) }
+    val trips = remember(visible) { computeTrips(visible) }
+    val places = ctrl.places
+    val favItems = remember(visible, ctrl.favVersion) { visible.filter { ctrl.isFav(it) } }
+    val videoItems = remember(visible) { visible.filter { it.isVideo } }
+    val onThisDayItems = remember(visible) {
+        val now = Calendar.getInstance()
+        visible.filter {
+            val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }
+            c.get(Calendar.MONTH) == now.get(Calendar.MONTH) && c.get(Calendar.DAY_OF_MONTH) == now.get(Calendar.DAY_OF_MONTH) &&
+                c.get(Calendar.YEAR) < now.get(Calendar.YEAR)
+        }
+    }
+    val peopleKeys = remember(ctrl.people) { ctrl.people.flatMap { p -> p.items.map { it.key } }.toSet() }
+    val featuredItems = remember(visible, ctrl.favVersion, peopleKeys) {
+        val now = System.currentTimeMillis()
+        visible.filter { !it.isVideo && !it.isScreenshot }
+            .map { item ->
+                var score = 0
+                if (ctrl.isFav(item)) score += 30
+                if (item.key in peopleKeys) score += 20
+                if (item.isPortraitOrientation) score += 8
+                val ageDays = ((now - item.dateTakenMs) / 86400000L).toInt().coerceAtLeast(0)
+                score += maxOf(0, 10 - ageDays / 4)
+                if (item.sizeBytes > 2_000_000) score += 5
+                item to score
+            }
+            .filter { it.second >= 15 }
+            .sortedByDescending { it.second }
+            .take(24)
+            .map { it.first }
+            .sortedByDescending { it.dateTakenMs }
+    }
+    val buckets = remember(visible) { visible.groupBy { it.bucket }.entries.sortedByDescending { it.value.size } }
+    val recentDays = remember(visible) {
+        visible.groupBy { item ->
+            java.time.Instant.ofEpochMilli(item.dateTakenMs).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        }.entries.sortedByDescending { it.key }.take(6).map { (d, its) -> d to its }
+    }
+    val sloMoItems by produceState<List<MediaItem>>(emptyList(), visible) {
+        value = withContext(Dispatchers.IO) {
+            val out = mutableListOf<MediaItem>()
+            for (v in visible.filter { it.isVideo }.take(60)) {
+                try {
+                    val r = android.media.MediaMetadataRetriever()
+                    r.setDataSource(ctx, v.uri)
+                    val fps = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 0f
+                    r.release()
+                    if (fps >= 100f) out += v
+                } catch (_: Exception) {}
+                if (out.size >= 24) break
+            }
+            out
+        }
+    }
+    val receiptItems = remember(visible, ctrl.ocrMap, ctrl.labelMap) {
+        val keys = listOf("total", "₹", "rs.", "payment", "invoice", "bill", "receipt", "amount", "upi", "paid")
+        visible.filter { item ->
+            if (item.isVideo) false
+            else {
+                val ocr = ctrl.ocrMap[item.key]?.lowercase() ?: ""
+                val lbl = ctrl.labelMap[item.key] ?: ""
+                keys.any { ocr.contains(it) } || lbl.contains("receipt") || lbl.contains("invoice") || lbl.contains("document")
+            }
+        }
+    }
+    val handwritingItems = remember(visible, ctrl.ocrMap, ctrl.labelMap) {
+        visible.filter { item ->
+            if (item.isVideo) false
+            else {
+                val ocr = ctrl.ocrMap[item.key] ?: ""
+                val lbl = ctrl.labelMap[item.key] ?: ""
+                ocr.length >= 20 && listOf("handwriting", "letter", "note", "document", "paper", "writing").any { lbl.contains(it) }
+            }
+        }
+    }
+    val portraitDepthItems by produceState<List<MediaItem>>(emptyList(), visible) {
+        value = withContext(Dispatchers.IO) {
+            val out = mutableListOf<MediaItem>()
+            for (cand in visible.filter { !it.isVideo && !it.isScreenshot && it.isPortraitOrientation }.take(80)) {
+                try {
+                    val head = ctx.contentResolver.openInputStream(cand.uri)?.use { ins ->
+                        val buf = ByteArray(262144)
+                        val n = ins.read(buf)
+                        if (n > 0) String(buf.copyOf(n), Charsets.ISO_8859_1) else ""
+                    } ?: continue
+                    if (head.contains("GDepth") || head.contains("DepthMap") || head.contains("depthmap")) out += cand
+                } catch (_: Exception) {}
+                if (out.size >= 24) break
+            }
+            out
+        }
+    }
+    val mediaChips = remember(visible, ctrl.favVersion, sloMoItems, portraitDepthItems) {
+        val liveK = liveKeySet(visible)
+        listOf(
+            MediaChip("Videos", Icons.Outlined.Videocam, videoItems),
+            MediaChip("Portrait", Icons.Filled.Person, portraitDepthItems.ifEmpty { visible.filter { it.isPortraitOrientation && !it.isScreenshot } }),
+            MediaChip("Selfies", Icons.Outlined.PhotoCamera, visible.filter { it.isSelfie }),
+            MediaChip("Panoramas", Icons.Outlined.Panorama, visible.filter { it.isPanorama }),
+            MediaChip("Live Photos", Icons.Filled.Photo, visible.filter { it.key in liveK }),
+            MediaChip("Slo-mo", Icons.Filled.AutoAwesome, sloMoItems),
+            MediaChip("Screenshots", Icons.Filled.Screenshot, visible.filter { it.isScreenshot }),
+            MediaChip("Bursts", Icons.Filled.BurstMode, DuplicateFinder.bursts(visible).flatten()),
+            MediaChip("Screen Recordings", Icons.Filled.ScreenRotation, visible.filter { it.isScreenRecording })
+        )
+    }
+    val utilityChips = remember(favItems, ctrl.duplicateGroups, ctrl.hidden, ctrl.trash, receiptItems, handwritingItems) {
+        listOf(
+            MediaChip("Favorites", Icons.Filled.FavoriteBorder, favItems),
+            MediaChip("Duplicates", Icons.Filled.ContentCopy, ctrl.duplicateGroups.flatten()),
+            MediaChip("Hidden", Icons.Filled.VisibilityOff, ctrl.hiddenItems(), locked = true),
+            MediaChip("Receipts", Icons.Filled.Receipt, receiptItems),
+            MediaChip("Recently Deleted", Icons.Filled.DeleteOutline, ctrl.trashItems(), locked = true),
+            MediaChip("Handwriting", Icons.Filled.Draw, handwritingItems)
+        )
+    }
+    var showCreateAlbumState = remember { mutableStateOf(false) }
+    var albumMenuForState = remember { mutableStateOf<CustomAlbum?>(null) }
+    var renameAlbumFor by remember { mutableStateOf<CustomAlbum?>(null) }
+    var createShared by remember { mutableStateOf(false) }
+    var pinnedEditing by remember { mutableStateOf(false) }
+    val pinnedKeys = ctrl.pinnedKeys
+    val listState = rememberLazyListState()
+    val showCompactCols by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    var showMenu by remember { mutableStateOf(false) }
+    var reorderMode by remember { mutableStateOf(false) }
+    var viewMode by remember { mutableIntStateOf(0) }
+    val albumTiles = remember(ctrl.albums, visible, favItems, videoItems, ctrl.trash, ctrl.hidden, ctrl.showHiddenAlbum) {
+        val list = mutableListOf<AlbumTileData>()
+        val trashItemsNow = ctrl.trashItems()
+        val hiddenItemsNow = ctrl.hiddenItems()
+        list += AlbumTileData("Recents", visible, null) { ctrl.openDetail("Recents", "${visible.size} photos & videos", visible, "recents") }
+        list += AlbumTileData("Favorites", favItems, Icons.Filled.Favorite) { ctrl.openDetail("Favorites", "${favItems.size} photos", favItems, "favorites") }
+        list += AlbumTileData("Videos", videoItems, Icons.Filled.PlayCircleOutline) { ctrl.openDetail("Videos", "${videoItems.size} videos", videoItems, "videos") }
+        if (ctrl.showHiddenAlbum) {
+            list += AlbumTileData("Hidden", hiddenItemsNow, Icons.Filled.Lock) {
+                if (ctrl.hiddenUnlocked) ctrl.openDetail("Hidden", "${hiddenItemsNow.size} photos", hiddenItemsNow, "hidden")
+                else ctrl.requestUnlock?.invoke()
+            }
+        }
+        list += AlbumTileData("Recently Deleted", trashItemsNow, Icons.Filled.Delete) {
+            ctrl.openDetail("Recently Deleted", "Items are permanently deleted after 30 days", trashItemsNow, "trash")
+        }
+        ctrl.albums.forEach { album ->
+            val its = ctrl.albumItems(album)
+            list += AlbumTileData(album.name + if (album.shared) " • Shared" else "", its, null, onLong = { albumMenuForState.value = album }) {
+                ctrl.openDetail(album.name, "${its.size} photos" + if (album.shared) " • Shared Album" else "", its, "album:" + album.name)
+            }
+        }
+        list += AlbumTileData("New Album", emptyList(), Icons.Filled.Add) { showCreateAlbumState.value = true }
+        list
+    }
+
+
+    LaunchedEffect(Unit) { ctrl.ensurePeople(); ctrl.ensurePlaces(); ctrl.ensureDuplicates() }
+
+    fun isCollapsed(id: String) = id in ctrl.collapsedSections
+    fun dayTitle(localDate: java.time.LocalDate, count: Int): String {
+        val today = java.time.LocalDate.now()
+        val label = when (localDate) {
+            today -> "Saved Today"
+            today.minusDays(1) -> "Yesterday"
+            else -> java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d").format(localDate)
+        }
+        return "$label • $count photos"
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp)) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Collections", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (reorderMode) {
+                        LiquidGlassPillButton(onClick = { reorderMode = false }) {
+                            Text("Done", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        LiquidGlassCircleButton(onClick = { showMenu = true }, size = 42.dp) {
+                            Icon(Icons.Filled.MoreHoriz, contentDescription = "View options", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.size(42.dp).clip(CircleShape).background(palette.surfaceElevated)
+                                .clickable { ctrl.showSettings = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val avatarItem = remember(ctrl.people, favItems, visible) {
+                                ctrl.people.firstOrNull()?.cover ?: favItems.firstOrNull() ?: visible.firstOrNull { !it.isVideo }
+                            }
+                            if (avatarItem != null) MediaThumb(avatarItem, Modifier.fillMaxSize(), requestPx = 160)
+                            else Icon(Icons.Filled.Person, contentDescription = "Settings", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
+                        }
+                    }
+                }
+            }
+
+            items(ctrl.sectionOrder, key = { it }) { sectionId ->
+                Column {
+                    when (sectionId) {
+                        "recentdays" -> {
+                            SectionHeader("Recent Days",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                onTitleClick = { recentDays.firstOrNull()?.let { (d, its) -> ctrl.openDetail(dayTitle(d, its.size), "", its, "day") } },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                LazyRow(
+                                    Modifier.padding(vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(recentDays, key = { it.first.toString() }) { (date, dayItems) ->
+                                        RecentDayCard(date, dayItems) { ctrl.openDetail(dayTitle(date, dayItems.size), "", dayItems, "day") }
+                                    }
+                                    if (recentDays.isEmpty()) {
+                                        item {
+                                            Box(Modifier.padding(8.dp).clip(RoundedCornerShape(20.dp)).liquidGlass(RoundedCornerShape(20.dp), palette).padding(18.dp)) {
+                                                Text("Recent days will appear here as you take photos.", color = palette.textSecondary, fontSize = 14.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "peoplepets" -> {
+                            SectionHeader("People & Pets",
+                                navCircle = true,
+                                onNav = {
+                                    ctrl.openDetail("People & Pets", "${ctrl.people.size} people", ctrl.people.flatMap { it.items }, "peopleall")
+                                },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                when (ctrl.peopleState) {
+                                    "loading" -> Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        androidx.compose.material3.CircularProgressIndicator(color = palette.blue, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(10.dp)); Text("Finding faces in your photos…", color = palette.textSecondary, fontSize = 14.sp)
+                                    }
+                                    else -> {
+                                        val petItems = visible.filter { val s = (it.bucket + " " + it.displayName).lowercase(); s.contains("pet") || s.contains("dog") || s.contains("cat") }
+                                        if (ctrl.people.isEmpty() && petItems.isEmpty()) {
+                                            Text("People and pets you identify will appear here. Faces are detected on-device from your photos.",
+                                                color = palette.textSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+                                        } else {
+                                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                                                items(ctrl.people.take(14), key = { it.id }) { person ->
+                                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)
+                                                        .clickable { ctrl.openDetail(ctrl.personDisplayName(person), "${person.items.size} photos & videos", person.items, "person") }) {
+                                                        FaceCropThumb(person.cover, person.faceCx, person.faceCy, Modifier.size(68.dp))
+                                                        Spacer(Modifier.height(6.dp))
+                                                        Text(ctrl.personDisplayName(person), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text("${person.items.size}", color = palette.textSecondary, fontSize = 12.sp)
+                                                    }
+                                                }
+                                                if (petItems.isNotEmpty()) {
+                                                    item {
+                                                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)
+                                                            .clickable { ctrl.openDetail("Pets", "${petItems.size} photos", petItems, "pets") }) {
+                                                            Box(Modifier.size(68.dp).clip(CircleShape)) { MediaThumb(petItems.first(), Modifier.fillMaxSize()) }
+                                                            Spacer(Modifier.height(6.dp))
+                                                            Text("Pets", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                            Text("${petItems.size}", color = palette.textSecondary, fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "memories" -> {
+                            SectionHeader("Memories",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                onTitleClick = { memories.firstOrNull()?.let { ctrl.openDetail(it.title, it.subtitle, it.items, "memory") } },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    item {
+                                        Box(
+                                            Modifier.width(172.dp).height(210.dp).clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated)
+                                                .clickable { ctrl.memoryEditTitle = "New Memory"; ctrl.memoryEditItems = emptyList() }
+                                        ) {
+                                            memories.firstOrNull()?.items?.firstOrNull()?.let { cover ->
+                                                MediaThumb(cover, Modifier.fillMaxSize(), requestPx = 480)
+                                                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+                                            }
+                                            Row(
+                                                Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(50))
+                                                    .background(Color.White.copy(alpha = 0.92f)).padding(horizontal = 11.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Type to Create", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                    items(memories, key = { it.title + it.subtitle }) { mem ->
+                                        MemoryCardView(mem, onOpen = { ctrl.openDetail(mem.title, mem.subtitle, mem.items, "memory") },
+                                            onPlay = { ctrl.startSlideshow(mem.items, mem.title) })
+                                    }
+                                    if (memories.isEmpty()) {
+                                        item {
+                                            Box(Modifier.padding(8.dp).clip(RoundedCornerShape(22.dp)).liquidGlass(RoundedCornerShape(22.dp), palette).padding(20.dp)) {
+                                                Text("Memories will appear as your library grows.", color = palette.textSecondary, fontSize = 14.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "trips" -> {
+                            SectionHeader("Trips",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                onTitleClick = { trips.firstOrNull()?.let { ctrl.openDetail(it.title.substringBefore(" •"), it.title.substringAfter(" •", ""), it.items, "trip") } },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId) && trips.isNotEmpty()) {
+                                LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(trips, key = { it.title }) { trip ->
+                                        TripCard(trip) { ctrl.openDetail(trip.title.substringBefore(" •"), trip.title.substringAfter(" •", ""), trip.items, "trip") }
+                                    }
+                                }
+                            }
+                        }
+                        "featured" -> {
+                            if (featuredItems.isNotEmpty()) {
+                                SectionHeader("Featured Photos",
+                                    collapsed = isCollapsed(sectionId),
+                                    onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                    onTitleClick = { ctrl.openDetail("Featured Photos", "${featuredItems.size} photos", featuredItems, "featured") },
+                                    reorderMode = reorderMode,
+                                    onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                                if (!isCollapsed(sectionId)) {
+                                    LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(featuredItems, key = { it.key }) { item ->
+                                            Box(
+                                                Modifier.size(132.dp).clip(RoundedCornerShape(18.dp))
+                                                    .clickable { ctrl.openViewer(featuredItems, featuredItems.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+                                            ) { MediaThumb(item, Modifier.fillMaxSize(), requestPx = 360) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "mediatypes" -> {
+                            SectionHeader("Media Types",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                onTitleClick = { mediaChips.firstOrNull { it.items.isNotEmpty() }?.let { ctrl.openDetail(it.title, "${it.items.size} items", it.items, "media:" + it.title) } },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    mediaChips.chunked(2).forEach { rowChips ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            rowChips.forEach { chip ->
+                                                MediaChipView(chip, Modifier.weight(1f)) {
+                                                    if (chip.items.isEmpty()) toast(ctx, "No ${chip.title.lowercase()} yet")
+                                                    else ctrl.openDetail(chip.title, "${chip.items.size} items", chip.items, "media:" + chip.title)
+                                                }
+                                            }
+                                            if (rowChips.size == 1) Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "utilities" -> {
+                            SectionHeader("Utilities",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    utilityChips.chunked(2).forEach { rowChips ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            rowChips.forEach { chip ->
+                                                MediaChipView(chip, Modifier.weight(1f)) {
+                                                    when (chip.title) {
+                                                        "Favorites" -> ctrl.openDetail("Favorites", "${favItems.size} photos", favItems, "favorites")
+                                                        "Duplicates" -> {
+                                                            if (ctrl.duplicatesState == "loading") toast(ctx, "Finding duplicates…")
+                                                            else if (ctrl.duplicateGroups.isEmpty()) toast(ctx, "No duplicates found")
+                                                            else ctrl.openDetail("Duplicates", "${ctrl.duplicateGroups.size} sets • Keep the best copy", ctrl.duplicateGroups.flatten(), "duplicates")
+                                                        }
+                                                        "Hidden" -> {
+                                                            if (ctrl.hiddenUnlocked) ctrl.openDetail("Hidden", "${ctrl.hiddenItems().size} photos", ctrl.hiddenItems(), "hidden")
+                                                            else ctrl.requestUnlock?.invoke()
+                                                        }
+                                                        "Recently Deleted" -> ctrl.openDetail("Recently Deleted", "Items are permanently deleted after 30 days", ctrl.trashItems(), "trash")
+                                                        else -> {
+                                                            if (chip.items.isEmpty()) toast(ctx, "No ${chip.title.lowercase()} found yet")
+                                                            else ctrl.openDetail(chip.title, "${chip.items.size} items", chip.items, "media:" + chip.title)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (rowChips.size == 1) Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "albums" -> {
+                            SectionHeader("Albums",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                trailing = {
+                                    LiquidGlassCircleButton(onClick = { showCreateAlbumState.value = true }, size = 34.dp) {
+                                        Icon(Icons.Filled.Add, contentDescription = "New Album", tint = palette.blue, modifier = Modifier.size(18.dp))
+                                    }
+                                },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(albumTiles, key = { it.title }) { tile -> AlbumCardView(tile) }
+                                }
+                            }
+                        }
+                        "places" -> {
+                            SectionHeader("Places",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                Column {
+                                    if (places.isEmpty()) {
+                                        Text("Photos with location will show up on the map", color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
+                                    }
+                                    Box(
+                                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(230.dp)
+                                            .clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated)
+                                    ) {
+                                        if (places.isEmpty()) {
+                                            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(34.dp))
+                                                Spacer(Modifier.height(6.dp))
+                                                Text("No locations yet", color = palette.textSecondary, fontSize = 14.sp)
+                                            }
+                                        } else {
+                                            RealMapView(places, Modifier.fillMaxSize(), onPlaceTap = { place ->
+                                                ctrl.openDetail(ctrl.placeLabel(place), "${place.items.size} photos", place.items, "place")
+                                            })
+                                            Column(Modifier.align(Alignment.TopStart).padding(14.dp)) {
+                                                Text(places.maxByOrNull { it.items.size }?.let { ctrl.placeLabel(it) } ?: "", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${places.sumOf { it.items.size }} photos with locations", color = palette.textSecondary, fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
+                                    places.take(4).forEach { place ->
+                                        PlaceRow(place, ctrl.placeLabel(place)) { ctrl.openDetail(ctrl.placeLabel(place), "${place.items.size} photos", place.items, "place") }
+                                    }
+                                }
+                            }
+                        }
+                        "pinned" -> {
+                            SectionHeader("Pinned",
+                                collapsed = isCollapsed(sectionId),
+                                onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                trailing = {
+                                    Text(if (pinnedEditing) "Done" else "Edit", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { pinnedEditing = !pinnedEditing }.padding(6.dp))
+                                },
+                                reorderMode = reorderMode,
+                                onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                            if (!isCollapsed(sectionId)) {
+                                if (pinnedKeys.isEmpty()) {
+                                    Text("Pin albums, people and places from their ••• menus.", color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+                                } else {
+                                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                                        items(pinnedKeys, key = { it }) { key ->
+                                            val pTitle = when {
+                                                key.startsWith("album:") -> key.removePrefix("album:")
+                                                key.startsWith("person:") -> ctrl.people.firstOrNull { it.id == key.removePrefix("person:") }?.let { ctrl.personDisplayName(it) } ?: "Person"
+                                                key.startsWith("place:") -> key.removePrefix("place:")
+                                                key.startsWith("folder:") -> key.removePrefix("folder:")
+                                                key == "fav" -> "Favorites"; key == "onthisday" -> "On This Day"; key == "map" -> "Map"
+                                                key == "deleted" -> "Recently Deleted"; key == "featured" -> "Featured Photos"; else -> "Videos"
+                                            }
+                                            val pItems: List<MediaItem> = when {
+                                                key.startsWith("album:") -> ctrl.albums.firstOrNull { it.name == key.removePrefix("album:") }?.let { ctrl.albumItems(it) } ?: emptyList()
+                                                key.startsWith("person:") -> ctrl.people.firstOrNull { it.id == key.removePrefix("person:") }?.items ?: emptyList()
+                                                key.startsWith("place:") -> places.firstOrNull { ctrl.placeLabel(it) == key.removePrefix("place:") }?.items ?: emptyList()
+                                                key.startsWith("folder:") -> visible.filter { it.bucket == key.removePrefix("folder:") }
+                                                key == "fav" -> favItems
+                                                key == "onthisday" -> onThisDayItems
+                                                key == "map" -> places.maxByOrNull { it.items.size }?.items ?: emptyList()
+                                                key == "featured" -> featuredItems
+                                                key == "deleted" -> ctrl.trashItems()
+                                                else -> videoItems
+                                            }
+                                            val pIcon = when {
+                                                key.startsWith("album:") -> Icons.Filled.PhotoLibrary
+                                                key.startsWith("person:") -> Icons.Filled.Person
+                                                key.startsWith("place:") || key == "map" -> Icons.Filled.LocationOn
+                                                key.startsWith("folder:") -> Icons.Filled.Folder
+                                                key == "fav" -> Icons.Filled.Favorite; key == "onthisday" -> Icons.Filled.Schedule
+                                                key == "featured" -> Icons.Filled.AutoAwesome
+                                                key == "deleted" -> Icons.Filled.Delete; else -> Icons.Filled.PlayCircleOutline
+                                            }
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.width(86.dp).clip(RoundedCornerShape(18.dp)).clickable(enabled = !pinnedEditing) {
+                                                    when {
+                                                        key.startsWith("album:") -> ctrl.openDetail(pTitle, "${pItems.size} photos", pItems, "album:$pTitle")
+                                                        key.startsWith("person:") -> ctrl.openDetail(pTitle, "${pItems.size} photos & videos", pItems, "person")
+                                                        key.startsWith("place:") -> ctrl.openDetail(pTitle, "${pItems.size} photos", pItems, "place")
+                                                        key.startsWith("folder:") -> ctrl.openDetail(pTitle, "${pItems.size} photos & videos", pItems, "folder")
+                                                        key == "fav" -> ctrl.openDetail("Favorites", "${favItems.size} photos", favItems, "favorites")
+                                                        key == "onthisday" -> if (onThisDayItems.isNotEmpty()) ctrl.openDetail("On This Day", "${onThisDayItems.size} photos", onThisDayItems, "memory")
+                                                        key == "featured" -> ctrl.openDetail("Featured Photos", "${featuredItems.size} photos", featuredItems, "featured")
+                                                        key == "map" -> places.maxByOrNull { it.items.size }?.let { ctrl.openDetail(ctrl.placeLabel(it), "${it.items.size} photos", it.items, "place") }
+                                                            ?: toast(ctx, "No photo locations yet")
+                                                        key == "deleted" -> ctrl.openDetail("Recently Deleted", "Items are permanently deleted after 30 days", ctrl.trashItems(), "trash")
+                                                        else -> ctrl.openDetail("Videos", "${videoItems.size} videos", videoItems, "videos")
+                                                    }
+                                                }.padding(vertical = 4.dp)
+                                            ) {
+                                                Box(Modifier.size(84.dp).clip(RoundedCornerShape(18.dp)).background(palette.surfaceElevated)) {
+                                                    if (pItems.isNotEmpty()) MediaThumb(pItems.first(), Modifier.fillMaxSize(), requestPx = 240)
+                                                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                        Icon(pIcon, contentDescription = null, tint = palette.blue, modifier = Modifier.size(32.dp))
+                                                    }
+                                                    if (pinnedEditing) {
+                                                        Box(
+                                                            Modifier.align(Alignment.TopStart).padding(6.dp).size(24.dp).clip(CircleShape)
+                                                                .background(palette.red)
+                                                                .clickable { ctrl.applyPinnedKeys(ctrl.pinnedKeys - key) },
+                                                            contentAlignment = Alignment.Center
+                                                        ) { Icon(Icons.Filled.Remove, contentDescription = "Remove pin", tint = Color.White, modifier = Modifier.size(15.dp)) }
+                                                    }
+                                                }
+                                                Spacer(Modifier.height(5.dp))
+                                                Text(pTitle, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${pItems.size}", color = palette.textSecondary, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "folders" -> {
+                            if (buckets.isNotEmpty()) {
+                                SectionHeader("Folders",
+                                    collapsed = isCollapsed(sectionId),
+                                    onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                    reorderMode = reorderMode,
+                                    onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                                if (!isCollapsed(sectionId)) {
+                                    Column {
+                                        buckets.forEach { (bucket, its) ->
+                                            AlbumListRow(its.take(4), bucket, its.size, Icons.Filled.Folder) { ctrl.openDetail(bucket, "${its.size} photos & videos", its, "folder") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(30.dp)) }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(visible = showCompactCols && !showMenu) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated.copy(alpha = 0.92f))
+                    .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Collections", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(palette.surface)
+                        .clickable { showMenu = true },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.MoreHoriz, contentDescription = "View options", tint = palette.textPrimary, modifier = Modifier.size(17.dp)) }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(palette.surfaceElevated)
+                        .clickable { ctrl.showSettings = true },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Person, contentDescription = "Settings", tint = palette.textPrimary, modifier = Modifier.size(17.dp)) }
+            }
+        }
+        if (showMenu) {
+            Box(
+                Modifier.fillMaxSize().clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { showMenu = false }
+            )
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 14.dp).width(252.dp)
+                    .shadow(18.dp, RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(palette.surfaceElevated.copy(alpha = 0.97f))
+                    .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(28.dp))
+                    .padding(12.dp)
+            ) {
+                // view-mode icons (image 3)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.surface.copy(alpha = 0.8f)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val modes = listOf(
+                        Triple(0, Icons.Filled.ViewList, "Expanded"),
+                        Triple(1, Icons.Filled.GridView, "Compact"),
+                        Triple(2, Icons.Filled.CropSquare, "Focused")
+                    )
+                    modes.forEach { (mode, icon, desc) ->
+                        val sel = viewMode == mode
+                        Box(
+                            Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) palette.surfaceElevated else Color.Transparent)
+                                .border(if (sel) 1.dp else 0.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .clickable {
+                                    viewMode = mode
+                                    when (mode) {
+                                        0 -> ctrl.applyCollapsedSections(emptySet())
+                                        1 -> ctrl.applyCollapsedSections(ctrl.sectionOrder.toSet())
+                                        else -> ctrl.applyCollapsedSections(ctrl.sectionOrder.drop(1).toSet())
+                                    }
+                                    showMenu = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) { Icon(icon, contentDescription = desc, tint = if (sel) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(19.dp)) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                CollectionsMenuRow("Show All") { ctrl.applyCollapsedSections(emptySet()); viewMode = 0; showMenu = false }
+                CollectionsMenuRow("Collapse All") { ctrl.applyCollapsedSections(ctrl.sectionOrder.toSet()); viewMode = 1; showMenu = false }
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(palette.separator.copy(alpha = 0.7f)))
+                CollectionsMenuRow("Reorder") { reorderMode = true; showMenu = false }
+            }
+        }
+    }
+
+    if (showCreateAlbumState.value) {
+        CreateAlbumDialog(onDismiss = { showCreateAlbumState.value = false }, title = if (createShared) "New Shared Album" else "New Album",
+            onCreate = { name -> showCreateAlbumState.value = false; ctrl.createAlbum(name, emptyList()); ctrl.setAlbumShared(name, createShared); createShared = false; toast(ctx, "Created album $name") })
+    }
+    albumMenuForState.value?.let { album ->
+        GlassSheet(onDismiss = { albumMenuForState.value = null }) {
+            Text(album.name, color = palette.textPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            MenuRow(Icons.Filled.Edit, "Rename Album") { renameAlbumFor = album; albumMenuForState.value = null }
+            MenuRow(if (album.shared) Icons.Filled.GroupOff else Icons.Filled.Group, if (album.shared) "Stop Sharing Album" else "Share Album") {
+                ctrl.setAlbumShared(album.name, !album.shared); albumMenuForState.value = null
+                toast(ctx, if (album.shared) "Sharing stopped" else "Album is now shared")
+            }
+            if (album.shared) MenuRow(Icons.Filled.Link, "Copy Sharing Link") {
+                PhotoActions.copyText(ctx, "https://ganesh.photos/shared/${album.name.lowercase().replace(' ', '-')}", "Sharing Link")
+                albumMenuForState.value = null; toast(ctx, "Link copied")
+            }
+            MenuRow(Icons.Filled.Add, "Add Photos") {
+                albumMenuForState.value = null
+                ctrl.openDetail("Add to ${album.name}", "Select photos to add", visible, "addtoalbum:" + album.name)
+            }
+            MenuRow(Icons.Filled.Delete, "Delete Album", destructive = true) {
+                ctrl.deleteAlbum(album.name); albumMenuForState.value = null; toast(ctx, "Album deleted")
+            }
+            Spacer(Modifier.height(10.dp))
+            LiquidGlassPillButton(onClick = { albumMenuForState.value = null }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    renameAlbumFor?.let { album ->
+        CreateAlbumDialog(onDismiss = { renameAlbumFor = null }, initial = album.name, title = "Rename Album",
+            onCreate = { name -> ctrl.renameAlbum(album.name, name); renameAlbumFor = null })
+    }
+}
+
+@Composable
+fun CollectionsMenuRow(label: String, onClick: () -> Unit) {
+    val palette = LocalIosPalette.current
+    Text(
+        label, color = palette.textPrimary, fontSize = 16.sp,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+    )
+}
+
+@Composable
+fun SectionHeader(
+    title: String,
+    collapsed: Boolean = false,
+    onToggleCollapse: (() -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
+    navCircle: Boolean = false,
+    onNav: (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null,
+    reorderMode: Boolean = false,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null
+) {
+    val palette = LocalIosPalette.current
+    val headerHaptic = LocalHapticFeedback.current
+    val blueCircle = Color(0xFF007AFF).copy(alpha = 0.18f)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (reorderMode) {
+            Icon(Icons.Filled.DragHandle, contentDescription = "Drag to reorder", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.size(27.dp).clip(CircleShape).background(palette.surfaceElevated)
+                    .clickable { onMoveUp?.invoke() },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up", tint = palette.textPrimary, modifier = Modifier.size(16.dp)) }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.size(27.dp).clip(CircleShape).background(palette.surfaceElevated)
+                    .clickable { onMoveDown?.invoke() },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down", tint = palette.textPrimary, modifier = Modifier.size(16.dp)) }
+            Spacer(Modifier.width(10.dp))
+        }
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).then(if (onTitleClick != null) Modifier.clickable { onTitleClick() } else Modifier),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            if (onTitleClick != null) Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        trailing?.invoke()
+        if (trailing != null) Spacer(Modifier.width(8.dp))
+        if (navCircle) {
+            Box(
+                Modifier.size(27.dp).clip(CircleShape).background(blueCircle)
+                    .clickable { headerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onNav?.invoke() },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.ChevronRight, contentDescription = "Open", tint = Color(0xFF007AFF), modifier = Modifier.size(16.dp)) }
+        } else if (onToggleCollapse != null) {
+            Box(
+                Modifier.size(27.dp).clip(CircleShape).background(blueCircle)
+                    .clickable { headerHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onToggleCollapse() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.KeyboardArrowDown, contentDescription = if (collapsed) "Expand" else "Collapse",
+                    tint = Color(0xFF007AFF), modifier = Modifier.size(16.dp)
+                        .graphicsLayer { rotationZ = if (collapsed) 180f else 0f }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MemoryCardView(mem: MemoryCard, onOpen: () -> Unit, onPlay: () -> Unit) {
+    val palette = LocalIosPalette.current
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardPressed by cardInteraction.collectIsPressedAsState()
+    Box(
+        Modifier.width(172.dp).height(210.dp)
+            .graphicsLayer {
+                val s = if (cardPressed) 0.97f else 1f
+                scaleX = s; scaleY = s
+            }
+            .clip(RoundedCornerShape(24.dp)).clickable(interactionSource = cardInteraction, indication = null) { onOpen() }
+    ) {
+        if (mem.items.isNotEmpty()) MediaThumb(mem.items.first(), Modifier.fillMaxSize(), requestPx = 384)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)), startY = 220f)))
+        Column(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
+            Text(mem.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        // iOS shows no play button on the card itself; playback lives in the memory detail.
+    }
+}
+
+@Composable
+fun TripCard(trip: TripGroup, onClick: () -> Unit) {
+    val tripInteraction = remember { MutableInteractionSource() }
+    val tripPressed by tripInteraction.collectIsPressedAsState()
+    Box(
+        Modifier.width(172.dp).height(210.dp)
+            .graphicsLayer {
+                val s = if (tripPressed) 0.97f else 1f
+                scaleX = s; scaleY = s
+            }
+            .clip(RoundedCornerShape(24.dp)).clickable(interactionSource = tripInteraction, indication = null) { onClick() }
+    ) {
+        if (trip.items.isNotEmpty()) MediaThumb(trip.items.first(), Modifier.fillMaxSize(), requestPx = 520)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)), startY = 220f)))
+        Column(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
+            Text(trip.title.substringBefore(" •"), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun PlacesMapCanvas(places: List<PlaceGroup>, modifier: Modifier = Modifier) {
+    val palette = LocalIosPalette.current
+    Canvas(modifier) {
+        val minLat = places.minOf { it.lat }; val maxLat = places.maxOf { it.lat }
+        val minLon = places.minOf { it.lon }; val maxLon = places.maxOf { it.lon }
+        val latRange = (maxLat - minLat).takeIf { it > 0.001 } ?: 0.01
+        val lonRange = (maxLon - minLon).takeIf { it > 0.001 } ?: 0.01
+        // faint road-like lines
+        val road = PaintRoad(palette)
+        val rnd = kotlin.random.Random(42)
+        repeat(14) {
+            val y = size.height * rnd.nextFloat()
+            drawLine(color = road, start = Offset(0f, y), end = Offset(size.width, y + (rnd.nextFloat() - 0.5f) * 90f), strokeWidth = 1.5f)
+        }
+        repeat(10) {
+            val x = size.width * rnd.nextFloat()
+            drawLine(color = road, start = Offset(x, 0f), end = Offset(x + (rnd.nextFloat() - 0.5f) * 90f, size.height), strokeWidth = 1.5f)
+        }
+        places.forEach { p ->
+            val fx = ((p.lon - minLon) / lonRange).toFloat().coerceIn(0.06f, 0.94f)
+            val fy = 1f - ((p.lat - minLat) / latRange).toFloat().coerceIn(0.06f, 0.94f)
+            val cx2 = size.width * fx; val cy2 = size.height * fy
+            val r = 10f + kotlin.math.min(16f, p.items.size.toFloat())
+            drawCircle(color = palette.blue.copy(alpha = 0.28f), radius = r + 9f, center = Offset(cx2, cy2))
+            drawCircle(color = palette.blue, radius = r, center = Offset(cx2, cy2))
+            drawCircle(color = Color.White, radius = r * 0.42f, center = Offset(cx2, cy2))
+        }
+    }
+}
+
+private fun PaintRoad(palette: IosPalette): Color = palette.textSecondary.copy(alpha = 0.22f)
+
+@Composable
+fun PlaceRow(place: PlaceGroup, label: String, onClick: () -> Unit) {
+    val palette = LocalIosPalette.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(16.dp)).clickable { onClick() }.padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(palette.surfaceElevated), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.LocationOn, contentDescription = null, tint = palette.blue, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${place.items.size} photos • ${"%.2f, %.2f".format(place.lat, place.lon)}", color = palette.textSecondary, fontSize = 13.sp)
+        }
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = palette.textSecondary)
+    }
+}
+
+data class MediaTypeRowData(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val items: List<MediaItem>)
+
+fun mediaTypeRows(ctrl: GalleryController, visible: List<MediaItem>): List<MediaTypeRowData> {
+    val rows = mutableListOf<MediaTypeRowData>()
+    fun add(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, list: List<MediaItem>) { if (list.isNotEmpty()) rows += MediaTypeRowData(title, icon, list) }
+    rows += MediaTypeRowData("Favorites", Icons.Filled.Favorite, visible.filter { ctrl.isFav(it) })
+    add("Videos", Icons.Filled.VideoLibrary, visible.filter { it.isVideo })
+    val lk = liveKeySet(visible); add("Live Photos", Icons.Filled.Photo, visible.filter { it.key in lk })
+    add("Screenshots", Icons.Filled.Screenshot, visible.filter { it.isScreenshot })
+    add("Screen Recordings", Icons.Filled.ScreenRotation, visible.filter { it.isScreenRecording })
+    add("Selfies", Icons.Filled.Person, visible.filter { it.isSelfie })
+    add("Portraits", Icons.Filled.Image, visible.filter { it.isPortraitOrientation })
+    add("Panoramas", Icons.Outlined.Panorama, visible.filter { it.isPanorama })
+    add("Bursts", Icons.Filled.BurstMode, DuplicateFinder.bursts(visible).flatten())
+    val noShot = visible.filter { !it.isScreenshot }
+    rows += MediaTypeRowData("Recently Added", Icons.Filled.Schedule, visible.take(50))
+    return rows.filter { it.items.isNotEmpty() || it.title == "Favorites" }
+}
+
+@Composable
+fun MediaTypeRow(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, items: List<MediaItem>, onClick: () -> Unit) {
+    val palette = LocalIosPalette.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp)).clickable { onClick() }.padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))) {
+            if (items.isNotEmpty()) MediaThumb(items.first(), Modifier.fillMaxSize(), requestPx = 200)
+            else Box(Modifier.fillMaxSize().background(palette.surfaceElevated), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = palette.blue)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("${items.size}", color = palette.textSecondary, fontSize = 13.sp)
+        }
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = palette.textSecondary)
+    }
+}
+
+@Composable
+fun AlbumListRow(covers: List<MediaItem>, title: String, count: Int, overlayIcon: androidx.compose.ui.graphics.vector.ImageVector?, onLongPress: (() -> Unit)? = null, onClick: () -> Unit) {
+    val palette = LocalIosPalette.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .then(if (onLongPress != null) Modifier.combinedLongClick(onLongPress) { onClick() } else Modifier.clickable { onClick() })
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)).background(palette.surfaceElevated)) {
+            if (covers.size >= 4) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f)) { Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[0], Modifier.fillMaxSize(), 160) }; Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[1], Modifier.fillMaxSize(), 160) } }
+                    Row(Modifier.weight(1f)) { Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[2], Modifier.fillMaxSize(), 160) }; Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[3], Modifier.fillMaxSize(), 160) } }
+                }
+            } else if (covers.isNotEmpty()) {
+                MediaThumb(covers.first(), Modifier.fillMaxSize(), 200)
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(overlayIcon ?: Icons.Filled.Photo, contentDescription = null, tint = palette.textSecondary)
+                }
+            }
+            if (overlayIcon != null && covers.isNotEmpty()) {
+                Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
+                    Icon(overlayIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$count", color = palette.textSecondary, fontSize = 13.sp)
+        }
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = palette.textSecondary)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.combinedLongClick(onLong: () -> Unit, interaction: MutableInteractionSource = MutableInteractionSource(), onClick: () -> Unit): Modifier =
+    this.combinedClickable(interactionSource = interaction, indication = null, onClick = onClick, onLongClick = onLong)
+
+data class AlbumTileData(
+    val title: String,
+    val items: List<MediaItem>,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    val onLong: (() -> Unit)? = null,
+    val onClick: () -> Unit
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AlbumGridTile(tile: AlbumTileData, modifier: Modifier = Modifier) {
+    val palette = LocalIosPalette.current
+    val covers = tile.items.take(4)
+    val albumInteraction = remember { MutableInteractionSource() }
+    val albumPressed by albumInteraction.collectIsPressedAsState()
+    Column(
+        modifier.padding(horizontal = 5.dp, vertical = 5.dp)
+            .graphicsLayer {
+                val s = if (albumPressed) 0.97f else 1f
+                scaleX = s; scaleY = s
+            }
+            .then(
+                if (tile.onLong != null) Modifier.combinedLongClick(tile.onLong, interaction = albumInteraction) { tile.onClick() }
+                else Modifier.clickable(interactionSource = albumInteraction, indication = null) { tile.onClick() }
+            )
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(palette.surfaceElevated)) {
+            if (covers.size >= 4) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[0], Modifier.fillMaxSize(), 160) }
+                        Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[1], Modifier.fillMaxSize(), 160) }
+                    }
+                    Row(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[2], Modifier.fillMaxSize(), 160) }
+                        Box(Modifier.weight(1f).fillMaxHeight()) { MediaThumb(covers[3], Modifier.fillMaxSize(), 160) }
+                    }
+                }
+            } else if (covers.isNotEmpty()) {
+                MediaThumb(covers.first(), Modifier.fillMaxSize(), 240)
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(tile.icon ?: Icons.Filled.Photo, contentDescription = null, tint = palette.blue, modifier = Modifier.size(30.dp))
+                }
+            }
+            if (tile.icon != null && covers.isNotEmpty()) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd).padding(5.dp).size(21.dp).clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(tile.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(tile.title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 2.dp))
+        if (tile.title != "New Album") {
+            Text("${tile.items.size}", color = palette.textSecondary, fontSize = 11.sp, modifier = Modifier.padding(start = 2.dp))
+        }
+    }
+}
+
+// --------------------------------------------------------------- Detail (album / type / person / place / memory)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun DetailScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val title = ctrl.detailTitle; val subtitle = ctrl.detailSubtitle; val kind = ctrl.detailKind
+    val items = ctrl.detailItems
+    var selectionMode by remember(kind, title) { mutableStateOf(false) }
+    var selected by remember(kind, title) { mutableStateOf<Set<String>>(emptySet()) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showShare by remember { mutableStateOf(false) }
+    var previewItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewShareItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewAlbumItem by remember { mutableStateOf<MediaItem?>(null) }
+    var showPreviewAlbumPicker by remember { mutableStateOf(false) }
+    var showPreviewShared by remember { mutableStateOf(false) }
+    var showShareAlbumPicker by remember { mutableStateOf(false) }
+    var showCreateShared by remember { mutableStateOf(false) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
+    var showMergePicker by remember { mutableStateOf(false) }
+    var confirmRemovePerson by remember { mutableStateOf(false) }
+    var renamePerson by remember { mutableStateOf(false) }
+    var renameAlbum by remember { mutableStateOf(false) }
+    val isAlbum = kind.startsWith("album:")
+    val albumName = if (isAlbum) kind.removePrefix("album:") else null
+    val isTrash = kind == "trash"
+    val isHidden = kind == "hidden"
+    val isPerson = kind == "person"
+    val isAddToAlbum = kind.startsWith("addtoalbum:")
+    val addAlbumName = if (isAddToAlbum) kind.removePrefix("addtoalbum:") else null
+    val liveKeys = remember(items) { liveKeySet(items) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            LiquidGlassCircleButton(onClick = { ctrl.closeDetail() }) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            if (selectionMode) {
+                Text(if (selected.isEmpty()) "Select Items" else "${selected.size} Selected", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                LiquidGlassPillButton(onClick = { showMenu = true }) {
+                    Icon(Icons.Filled.MoreHoriz, contentDescription = "More", tint = palette.blue, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            Text(title, color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, color = palette.textSecondary, fontSize = 14.sp)
+        }
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isAddToAlbum) {
+                LiquidGlassPillButton(onClick = {
+                    ctrl.addKeysToAlbum(addAlbumName!!, selected.toList())
+                    toast(ctx, "Added ${selected.size} to $addAlbumName"); ctrl.closeDetail()
+                }, tintColor = palette.blue) {
+                    Text("Add ${if (selected.isEmpty()) "" else selected.size} to Album", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (!selectionMode) {
+                LiquidGlassPillButton(onClick = { selectionMode = true }) {
+                    Text("Select", color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (items.isNotEmpty()) {
+                    LiquidGlassPillButton(onClick = { ctrl.startSlideshow(items, title) }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = palette.blue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Play", color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    LiquidGlassPillButton(onClick = { ctrl.startSlideshow(items.shuffled(), "$title Shuffle") }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Shuffle, contentDescription = null, tint = palette.blue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Shuffle", color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                Text("Cancel", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { selectionMode = false; selected = emptySet() }.padding(6.dp))
+                Text("All", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { selected = items.map { it.key }.toSet() }.padding(6.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            if (!isTrash && items.isNotEmpty() && !isAddToAlbum) {
+                Text("${items.size} items", color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            if (kind == "peopleall") PeopleAllContent(ctrl)
+            else if (kind == "duplicates") DuplicatesContent(ctrl)
+            else if (kind == "media:Bursts") BurstGroupsContent(ctrl, items)
+            else MediaGrid(
+                items = items, columns = ctrl.gridCols, showHeaders = false,
+                selectionMode = selectionMode, selected = selected, liveKeys = liveKeys,
+                emptyContent = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                        Icon(when (kind) { "trash" -> Icons.Filled.Delete; "hidden" -> Icons.Filled.VisibilityOff; else -> Icons.Filled.PhotoLibrary },
+                            contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(52.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text(when (kind) { "trash" -> "Recently Deleted is Empty"; "hidden" -> "No Hidden Photos"; else -> "No Photos" },
+                            color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(when (kind) {
+                            "trash" -> "Deleted photos appear here for 30 days before they're permanently removed."
+                            "hidden" -> "Hide photos from the viewer ••• menu to see them here."
+                            "addtoalbum:..." -> ""
+                            else -> if (isAddToAlbum) "Select photos, then tap Add to Album." else "This collection is empty."
+                        }, color = palette.textSecondary, fontSize = 14.sp)
+                    }
+                },
+                onTap = { item ->
+                    if (selectionMode) selected = selected.toggle(item.key)
+                    else ctrl.openViewer(items, items.indexOfFirst { it.key == item.key }.coerceAtLeast(0), fromTrash = isTrash)
+                },
+                onHeroTap = { item, rect -> ctrl.heroKey = item.key; ctrl.heroRect = rect },
+                onLongPress = { item -> previewItem = item }
+            )
+        }
+        if (selectionMode && !isAddToAlbum) {
+            SelectionActionBar(ctrl, items.filter { it.key in selected }, trashMode = isTrash) { selectionMode = false; selected = emptySet() }
+            Spacer(Modifier.height(84.dp))
+        }
+    }
+
+    if (showMenu) {
+        AnchoredPopover(onDismiss = { showMenu = false }, topPadding = 78.dp, endPadding = 14.dp, startPadding = 14.dp, width = 292.dp) {
+            Text(title, color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(10.dp))
+            if (isAlbum && albumName != null) {
+                val album = ctrl.albums.firstOrNull { it.name == albumName }
+                MenuRow(Icons.Filled.Edit, "Rename Album") { showMenu = false; renameAlbum = true }
+                MenuRow(if (album?.shared == true) Icons.Filled.GroupOff else Icons.Filled.Group, if (album?.shared == true) "Stop Sharing" else "Share Album") {
+                    ctrl.setAlbumShared(albumName, album?.shared != true); showMenu = false
+                }
+                if (album?.shared == true) MenuRow(Icons.Filled.Link, "Copy Sharing Link") {
+                    PhotoActions.copyText(ctx, "https://ganesh.photos/shared/${albumName.lowercase().replace(' ', '-')}", "Sharing Link"); showMenu = false
+                }
+                MenuRow(Icons.Filled.Add, "Add Photos") { showMenu = false; ctrl.openDetail("Add to $albumName", "Select photos to add", ctrl.visibleItems(), "addtoalbum:$albumName") }
+                MenuRow(Icons.Filled.Delete, "Delete Album", destructive = true) { ctrl.deleteAlbum(albumName); showMenu = false; ctrl.closeDetail() }
+            }
+            val pinKey: String? = when {
+                isAlbum && albumName != null -> "album:$albumName"
+                isPerson && ctrl.detailPersonId != null -> "person:${ctrl.detailPersonId}"
+                kind == "place" -> "place:$title"
+                kind == "folder" -> "folder:$title"
+                kind == "featured" -> "featured"
+                kind == "favorites" -> "fav"
+                else -> null
+            }
+            if (pinKey != null) {
+                val pinned = pinKey in ctrl.pinnedKeys
+                MenuRow(Icons.Filled.PushPin, if (pinned) "Unpin from Pinned" else "Pin to Pinned") {
+                    ctrl.togglePin(pinKey); showMenu = false
+                }
+            }
+            if (isPerson) {
+                MenuRow(Icons.Filled.Edit, "Name This Person") { showMenu = false; renamePerson = true }
+                val personObj = ctrl.people.firstOrNull { it.id == ctrl.detailPersonId }
+                if (personObj != null) {
+                    val fav = personObj.id in ctrl.personFavIds
+                    MenuRow(if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, if (fav) "Unfavorite Person" else "Favorite Person") {
+                        ctrl.setPersonFavorite(personObj, !fav); showMenu = false
+                    }
+                }
+                MenuRow(Icons.Filled.Group, "Merge With Another Person") { showMenu = false; showMergePicker = true }
+                MenuRow(Icons.Filled.PersonOff, "Remove This Person", destructive = true) { showMenu = false; confirmRemovePerson = true }
+            }
+            if (kind == "memory" || kind == "trip" || kind == "featured") {
+                MenuRow(Icons.Filled.Edit, "Edit Memory") {
+                    showMenu = false
+                    ctrl.memoryEditTitle = title; ctrl.memoryEditItems = items; ctrl.closeDetail()
+                }
+            }
+            if (items.isNotEmpty()) {
+                MenuRow(Icons.Filled.GridOn, "Create Collage") {
+                    showMenu = false; ctrl.collageItems = items; ctrl.closeDetail()
+                }
+            }
+            if (isTrash && items.isNotEmpty()) {
+                MenuRow(Icons.Filled.DeleteForever, "Delete All Permanently", destructive = true) { showMenu = false; confirmEmptyTrash = true }
+                MenuRow(Icons.Filled.Restore, "Recover All") {
+                    ctrl.restoreFromTrash(items.map { it.key }); showMenu = false; ctrl.closeDetail()
+                }
+            }
+            if (isHidden && items.isNotEmpty()) MenuRow(Icons.Filled.Visibility, "Unhide All") {
+                ctrl.setHidden(items, false); showMenu = false; ctrl.closeDetail()
+            }
+            MenuRow(Icons.Filled.Slideshow, "Play Slideshow") { showMenu = false; ctrl.startSlideshow(items, title) }
+            MenuRow(Icons.Filled.Shuffle, "Shuffle Play") { showMenu = false; ctrl.startSlideshow(items.shuffled(), "$title Shuffle") }
+            MenuRow(Icons.Filled.Share, "Share…") { showMenu = false; showShare = true }
+            Spacer(Modifier.height(10.dp))
+            LiquidGlassPillButton(onClick = { showMenu = false }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    previewItem?.let { item ->
+        PhotoPreviewOverlay(
+            item = item, isFav = ctrl.isFav(item),
+            companionItem = if (!item.isVideo) companionVideo(item, ctrl.allItems) else null,
+            onDismiss = { previewItem = null },
+            onShare = { previewItem = null; previewAlbumItem = item; previewShareItem = item },
+            onFavoriteToggle = { ctrl.setFav(item, !ctrl.isFav(item)); previewItem = null },
+            onDelete = { ctrl.moveToTrash(listOf(item)); previewItem = null },
+            onSelect = { selectionMode = true; selected = setOf(item.key); previewItem = null },
+            onInfo = { previewItem = null; ctrl.openViewer(items, items.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+        )
+    }
+    previewShareItem?.let { item ->
+        ShareSheet(ctrl, listOf(item),
+            onDismiss = { previewShareItem = null },
+            onAddToAlbum = { previewShareItem = null; showPreviewAlbumPicker = true },
+            onAddSharedAlbum = { previewShareItem = null; showPreviewShared = true })
+    }
+    if (showPreviewAlbumPicker) {
+        previewAlbumItem?.let { item -> AlbumPickerSheet(ctrl, listOf(item)) { showPreviewAlbumPicker = false } }
+    }
+    if (showPreviewShared) {
+        previewAlbumItem?.let { item ->
+            CreateAlbumDialog(onDismiss = { showPreviewShared = false },
+                onCreate = { name ->
+                    showPreviewShared = false
+                    ctrl.createAlbum(name, listOf(item.key)); ctrl.setAlbumShared(name, true)
+                    toast(ctx, "Added to shared album $name")
+                })
+        }
+    }
+    if (showShare) {
+        ShareSheet(ctrl, items,
+            onDismiss = { showShare = false },
+            onAddToAlbum = { showShare = false; showShareAlbumPicker = true },
+            onAddSharedAlbum = { showShare = false; showCreateShared = true })
+    }
+    if (showShareAlbumPicker) {
+        AlbumPickerSheet(ctrl, items.filter { it.key in selected }.ifEmpty { items }) { showShareAlbumPicker = false }
+    }
+    if (showCreateShared) {
+        CreateAlbumDialog(onDismiss = { showCreateShared = false },
+            onCreate = { name ->
+                showCreateShared = false
+                ctrl.createAlbum(name, items.map { it.key }); ctrl.setAlbumShared(name, true)
+                toast(ctx, "Added to shared album $name")
+            })
+    }
+    if (showMergePicker) {
+        GlassSheet(onDismiss = { showMergePicker = false }) {
+            Text("Merge into…", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text("Photos of both people will be grouped together.", color = palette.textSecondary, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                ctrl.people.filter { it.id != ctrl.detailPersonId }.forEach { person ->
+                    MenuRow(Icons.Filled.Person, ctrl.personDisplayName(person), "${person.items.size} photos") {
+                        ctrl.mergeCurrentPersonInto(person); showMergePicker = false
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+    if (confirmRemovePerson) {
+        GlassConfirmDialog("Remove This Person?", "This person will disappear from People & Pets. Their photos stay in your library.",
+            "Remove", destructive = true, onDismiss = { confirmRemovePerson = false },
+            onConfirm = {
+                confirmRemovePerson = false
+                ctrl.removeCurrentPerson(); ctrl.closeDetail()
+            })
+    }
+    if (confirmEmptyTrash) {
+        GlassConfirmDialog("Delete All Permanently?", "${items.size} item(s) will be permanently deleted. This can't be undone.",
+            "Delete All", destructive = true, onDismiss = { confirmEmptyTrash = false },
+            onConfirm = { confirmEmptyTrash = false; ctrl.requestPermanentDelete?.invoke(items); ctrl.closeDetail() })
+    }
+    if (renamePerson) {
+        var name by remember { mutableStateOf("") }
+        GlassDialog(onDismiss = { renamePerson = false }) {
+            Text("Name This Person", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            GlassTextField(name, { name = it }, "Person's name", Modifier.fillMaxWidth())
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LiquidGlassPillButton(onClick = { renamePerson = false }, modifier = Modifier.weight(1f)) { Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                LiquidGlassPillButton(onClick = {
+                    ctrl.nameCurrentDetailPerson(name.trim()); renamePerson = false; ctrl.closeDetail()
+                }, modifier = Modifier.weight(1f), tintColor = if (name.isBlank()) null else palette.blue) {
+                    Text("Save Name", color = if (name.isBlank()) palette.textSecondary else Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+    if (renameAlbum && albumName != null) {
+        CreateAlbumDialog(onDismiss = { renameAlbum = false }, initial = albumName, title = "Rename Album",
+            onCreate = { name -> ctrl.renameAlbum(albumName, name); renameAlbum = false; ctrl.detailTitle = name; ctrl.detailKind = "album:$name" })
+    }
+}
+
+@Composable
+fun PeopleAllContent(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    if (ctrl.people.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                Icon(Icons.Filled.Person, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(52.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("No people found yet", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Faces are detected on-device from your photos.", color = palette.textSecondary, fontSize = 14.sp)
+            }
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        items(ctrl.people.chunked(4)) { rowPeople ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                rowPeople.forEach { person ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(78.dp).clip(RoundedCornerShape(14.dp))
+                            .clickable { ctrl.openDetail(ctrl.personDisplayName(person), "${person.items.size} photos & videos", person.items, "person") }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        FaceCropThumb(person.cover, person.faceCx, person.faceCy, Modifier.size(70.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text(ctrl.personDisplayName(person), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${person.items.size}", color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                }
+                repeat(4 - rowPeople.size) { Spacer(Modifier.width(78.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun DuplicatesContent(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    if (ctrl.duplicatesState == "loading") {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                androidx.compose.material3.CircularProgressIndicator(color = palette.blue)
+                Spacer(Modifier.height(12.dp))
+                Text("Finding duplicates…", color = palette.textSecondary, fontSize = 15.sp)
+            }
+        }
+        return
+    }
+    if (ctrl.duplicateGroups.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(52.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("No Duplicates Found", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Your library has no visually identical photos.", color = palette.textSecondary, fontSize = 14.sp)
+            }
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(ctrl.duplicateGroups, key = { group -> group.firstOrNull()?.key ?: "dup_${group.hashCode()}" }) { group ->
+            var merging by remember(group) { mutableStateOf(false) }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated).padding(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${group.size} copies", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(fmtDateTimeShort(group.first().dateTakenMs), color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                    LiquidGlassPillButton(onClick = {
+                        if (merging) return@LiquidGlassPillButton
+                        merging = true
+                        scope.launch {
+                            val best = withContext(Dispatchers.IO) { DuplicateFinder.pickBest(ctx, group) { ctrl.isFav(it) } }
+                            val others = group.filter { it.key != best.key }
+                            withContext(Dispatchers.Main) {
+                                ctrl.moveToTrash(others)
+                                ctrl.duplicateGroups = ctrl.duplicateGroups.filter { it != group }
+                                toast(ctx, "Kept the best copy — others moved to Recently Deleted")
+                            }
+                        }
+                    }, tintColor = palette.blue, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+                        if (merging) androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        else Text("Merge", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                group.chunked(3).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth()) {
+                        rowItems.forEach { item ->
+                            Box(
+                                Modifier.weight(1f).aspectRatio(1f).padding(2.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable { ctrl.openViewer(group, group.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+                            ) { MediaThumb(item, Modifier.fillMaxSize(), requestPx = 280) }
+                        }
+                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BurstGroupsContent(ctrl: GalleryController, items: List<MediaItem>) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val groups = remember(items) { DuplicateFinder.bursts(items) }
+    if (groups.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("No bursts found", color = palette.textSecondary, fontSize = 15.sp)
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(groups, key = { it.first().key }) { group ->
+            var picking by remember(group) { mutableStateOf(false) }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated).padding(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Burst • ${group.size} shots", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(fmtDateTimeShort(group.first().dateTakenMs), color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                    LiquidGlassPillButton(onClick = {
+                        if (picking) return@LiquidGlassPillButton
+                        picking = true
+                        scope.launch {
+                            val best = withContext(Dispatchers.IO) { DuplicateFinder.sharpest(ctx, group) }
+                            withContext(Dispatchers.Main) {
+                                ctrl.setFav(best, true)
+                                toast(ctx, "Sharpest shot saved to Favorites")
+                                picking = false
+                                ctrl.openViewer(group, group.indexOfFirst { it.key == best.key }.coerceAtLeast(0))
+                            }
+                        }
+                    }, tintColor = palette.blue, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Star, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (picking) "Picking…" else "Best Shot", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                group.chunked(3).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth()) {
+                        rowItems.forEach { item ->
+                            Box(
+                                Modifier.weight(1f).aspectRatio(1f).padding(2.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable { ctrl.openViewer(group, group.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+                            ) { MediaThumb(item, Modifier.fillMaxSize(), requestPx = 280) }
+                        }
+                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------- Search
+
+/**
+ * Precomputed per-photo lowercase search text + live-key set, built once per
+ * (items, people, maps) change on a background thread. The old path rebuilt a
+ * haystack string per photo per token per keystroke (fresh SimpleDateFormat +
+ * SharedPreferences read + lowercase copies every time) — typing lagged badly
+ * on multi-thousand-photo libraries. Filtering against this index is just
+ * contains() over ready strings.
+ */
+fun buildSearchIndex(items: List<MediaItem>, ctrl: GalleryController): Pair<Map<String, String>, Set<String>> {
+    val peopleByKey: Map<String, String> = ctrl.people.flatMap { person ->
+        person.items.map { it.key to ctrl.personDisplayName(person).lowercase() }
+    }.groupBy({ it.first }, { it.second }).mapValues { (_, v) -> v.joinToString(" ") }
+    val yearFmt = SimpleDateFormat("yyyy", Locale.US)
+    val index = HashMap<String, String>(items.size)
+    for (item in items) {
+        index[item.key] = buildString {
+            append(item.displayName.lowercase()); append(' ')
+            append(item.bucket.lowercase()); append(' ')
+            append(monthLabel(item.dateTakenMs).lowercase()); append(' ')
+            append(dayLabel(item.dateTakenMs).lowercase()); append(' ')
+            append(yearFmt.format(Date(item.dateTakenMs))); append(' ')
+            append(GalleryStore.caption(ctrl.appCtx, item.key).lowercase()); append(' ')
+            append(ctrl.placeLabelFor(item).lowercase()); append(' ')
+            append(ctrl.ocrMap[item.key]?.lowercase() ?: ""); append(' ')
+            append(ctrl.labelMap[item.key]?.replace("|", " ") ?: ""); append(' ')
+            append(peopleByKey[item.key] ?: "")
+        }
+    }
+    return index to liveKeySet(items)
+}
+
+fun searchItems(items: List<MediaItem>, query: String, ctrl: GalleryController, index: Map<String, String>, liveKeys: Set<String>): List<MediaItem> {
+    val q = query.trim().lowercase()
+    if (q.isBlank()) return items
+    // Ask Photos style: drop filler words so "find photos of my dog at the beach" -> dog, beach
+    val stopwords = setOf("find", "show", "me", "photos", "photo", "pictures", "picture", "images", "image", "of", "my", "the", "a", "an", "in", "at", "on", "from", "with", "taken", "during", "containing", "around", "some")
+    val rawTokens = q.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val tokens = rawTokens.filter { it !in stopwords }.ifEmpty { rawTokens }
+    return items.filter { item ->
+        tokens.all { token ->
+            when (token) {
+                "favorite", "favorites", "favourite", "favourites", "starred" -> ctrl.isFav(item)
+                "video", "videos", "movie", "movies" -> item.isVideo
+                "photo", "photos", "picture", "pictures", "image", "images" -> !item.isVideo
+                "live" -> item.key in liveKeys
+                "screenshot", "screenshots" -> item.isScreenshot
+                "selfie", "selfies" -> item.isSelfie
+                "portrait", "portraits" -> item.isPortraitOrientation
+                "panorama", "panoramas", "pano" -> item.isPanorama
+                "burst", "bursts" -> item.isBurstCandidate
+                "recording", "recordings", "screen" -> item.isScreenRecording || item.isScreenshot
+                else -> {
+                    val hay = index[item.key]
+                    if (hay != null) hay.contains(token)
+                    else item.displayName.lowercase().contains(token) || item.bucket.lowercase().contains(token)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SearchScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var previewItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewShareItem by remember { mutableStateOf<MediaItem?>(null) }
+    var previewAlbumItem by remember { mutableStateOf<MediaItem?>(null) }
+    var showPreviewAlbumPicker by remember { mutableStateOf(false) }
+    var showPreviewShared by remember { mutableStateOf(false) }
+    val visible = ctrl.visibleItems()
+    LaunchedEffect(Unit) { ctrl.ensurePeople(); ctrl.ensurePlaces(); ctrl.ensureAiIndex() }
+    LaunchedEffect(query) {
+        if (query.trim().length >= 3) {
+            kotlinx.coroutines.delay(1400)
+            GalleryStore.addRecentSearch(ctrl.appCtx, query.trim())
+            ctrl.recentSearchVersion++
+        }
+    }
+    // Search index built once per data change on IO (not per keystroke on main)
+    var searchIndex by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var searchLiveKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(visible, ctrl.people, ctrl.ocrMap, ctrl.labelMap, ctrl.geoLabels) {
+        val built = withContext(Dispatchers.IO) { buildSearchIndex(visible, ctrl) }
+        searchIndex = built.first; searchLiveKeys = built.second
+    }
+    val results = remember(query, visible, ctrl.favVersion, searchIndex, searchLiveKeys) {
+        if (query.isBlank()) visible else searchItems(visible, query, ctrl, searchIndex, searchLiveKeys)
+    }
+    val liveK = remember(results) { liveKeySet(results) }
+    val searchTypeRows = remember(visible, ctrl.favVersion) { mediaTypeRows(ctrl, visible) }
+
+    Column(Modifier.fillMaxSize()) {
+        GlassSearchField(query, { query = it }, "Photos, People, Places…",
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth())
+        if (ctrl.aiIndexState == "loading") {
+            Row(Modifier.padding(start = 20.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.CircularProgressIndicator(color = palette.blue, modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Indexing photos for smarter search…", color = palette.textSecondary, fontSize = 12.sp)
+            }
+        }
+        if (query.isBlank()) {
+            val recents = remember(ctrl.recentSearchVersion) { GalleryStore.recentSearches(ctrl.appCtx) }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp)) {
+                item {
+                    Text("Suggestions", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 18.dp, top = 8.dp, bottom = 8.dp))
+                    val chips = remember(visible, ctrl.labelMap) { buildList {
+                        add("Favorites"); add("Videos"); add("Live Photos"); add("Screenshots"); add("Selfies"); add("Portraits")
+                        visible.map { yearOf(it.dateTakenMs).toString() }.distinct().take(4).forEach { add(it) }
+                        visible.groupBy { it.bucket }.entries.sortedByDescending { it.value.size }.take(3).forEach { add(it.key) }
+                        ctrl.labelMap.values.flatMap { it.split("|") }.filter { it.isNotBlank() }
+                            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(3)
+                            .forEach { add(it.key.replaceFirstChar { c -> c.uppercase() }) }
+                        add(SimpleDateFormat("MMMM", Locale.getDefault()).format(Date()))
+                        add("Camera")
+                    }.distinct() }
+                    FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        chips.forEach { chip ->
+                            Box(Modifier.clip(RoundedCornerShape(50)).liquidGlass(RoundedCornerShape(50), palette, elevated = true)
+                                .clickable { query = chip }.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                                Text(chip, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+                if (recents.isNotEmpty()) {
+                    item {
+                        Text("Recent Searches", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 18.dp, top = 18.dp, bottom = 6.dp))
+                    }
+                    items(recents) { r ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp).clip(RoundedCornerShape(12.dp)).clickable { query = r }, verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Schedule, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(r, color = palette.textPrimary, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                            Icon(Icons.Filled.Close, contentDescription = "Remove", tint = palette.textSecondary, modifier = Modifier.size(18.dp)
+                                .clip(CircleShape).clickable { GalleryStore.removeRecentSearch(ctrl.appCtx, r); ctrl.recentSearchVersion++ })
+                        }
+                    }
+                }
+                if (ctrl.people.isNotEmpty()) {
+                    item {
+                        Text("People & Pets", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 18.dp, top = 18.dp, bottom = 8.dp))
+                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            items(ctrl.people.take(10), key = { it.id }) { p ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)
+                                    .clickable { ctrl.openDetail(ctrl.personDisplayName(p), "${p.items.size} photos", p.items, "person") }) {
+                                    FaceCropThumb(p.cover, p.faceCx, p.faceCy, Modifier.size(68.dp))
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(ctrl.personDisplayName(p), color = palette.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text("Media Types", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 18.dp, top = 18.dp, bottom = 6.dp))
+                }
+                items(searchTypeRows) { row ->
+                    MediaTypeRow(row.title, row.icon, row.items) { query = row.title.lowercase().removeSuffix("s") }
+                }
+                item { Spacer(Modifier.height(30.dp)) }
+            }
+        } else {
+            Row(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${results.size} Results for “${query.trim()}”", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (results.isNotEmpty()) Text("Shuffle", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { ctrl.startSlideshow(results.shuffled(), "Search: ${query.trim()}") }.padding(6.dp))
+            }
+            MediaGrid(
+                items = results, columns = ctrl.gridCols, showHeaders = false, liveKeys = liveK,
+                modifier = Modifier.weight(1f),
+                emptyContent = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                        Icon(Icons.Filled.Search, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("No Results", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Try a different search — names, albums, months, years, or words like “Videos” and “Favorites”.",
+                            color = palette.textSecondary, fontSize = 14.sp)
+                    }
+                },
+                onTap = { item -> ctrl.openViewer(results, results.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) },
+                onHeroTap = { item, rect -> ctrl.heroKey = item.key; ctrl.heroRect = rect },
+                onLongPress = { item -> previewItem = item }
+            )
+        }
+    }
+
+    previewItem?.let { item ->
+        PhotoPreviewOverlay(
+            item = item, isFav = ctrl.isFav(item),
+            companionItem = if (!item.isVideo) companionVideo(item, ctrl.allItems) else null,
+            onDismiss = { previewItem = null },
+            onShare = { previewItem = null; previewAlbumItem = item; previewShareItem = item },
+            onFavoriteToggle = { ctrl.setFav(item, !ctrl.isFav(item)); previewItem = null },
+            onDelete = { ctrl.moveToTrash(listOf(item)); previewItem = null },
+            onSelect = null,
+            onInfo = { previewItem = null; ctrl.openViewer(results, results.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+        )
+    }
+    previewShareItem?.let { item ->
+        ShareSheet(ctrl, listOf(item),
+            onDismiss = { previewShareItem = null },
+            onAddToAlbum = { previewShareItem = null; showPreviewAlbumPicker = true },
+            onAddSharedAlbum = { previewShareItem = null; showPreviewShared = true })
+    }
+    if (showPreviewAlbumPicker) {
+        previewAlbumItem?.let { item -> AlbumPickerSheet(ctrl, listOf(item)) { showPreviewAlbumPicker = false } }
+    }
+    if (showPreviewShared) {
+        previewAlbumItem?.let { item ->
+            CreateAlbumDialog(onDismiss = { showPreviewShared = false },
+                onCreate = { name ->
+                    showPreviewShared = false
+                    ctrl.createAlbum(name, listOf(item.key)); ctrl.setAlbumShared(name, true)
+                    toast(ctx, "Added to shared album $name")
+                })
+        }
+    }
+}

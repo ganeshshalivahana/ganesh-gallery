@@ -1,0 +1,19 @@
+# Machine-local config (contains the SDK path)
+local.properties
+
+# Build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Signing material — never commit
+*.keystore
+*.jks
+keystore.properties
+
+# OS / IDE noise
+.DS_Store
+.idea/
+*.iml
+captures/

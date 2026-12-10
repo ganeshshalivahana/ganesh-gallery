@@ -1,0 +1,1189 @@
+package com.ganesh.gallery
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.hazeEffect
+
+// ---------------------------------------------------------------- controller
+
+class GalleryController(
+    val appCtx: Context,
+    private val onThemeChanged: (String, Float) -> Unit
+) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    var loading by mutableStateOf(true)
+    var hasAccess by mutableStateOf(false)
+    var useDemo by mutableStateOf(false)
+    var allItems by mutableStateOf<List<MediaItem>>(emptyList())
+    var externalItems by mutableStateOf<List<MediaItem>>(emptyList())
+    var hidden by mutableStateOf<Set<String>>(emptySet())
+    var trash by mutableStateOf<Map<String, Long>>(emptyMap())
+    var albums by mutableStateOf<List<CustomAlbum>>(emptyList())
+    var favTrue by mutableStateOf<Set<String>>(emptySet())
+    var favFalse by mutableStateOf<Set<String>>(emptySet())
+    var favVersion by mutableIntStateOf(0)
+
+    var appearance by mutableStateOf(GalleryStore.appearance(appCtx))
+    var glassTint by mutableFloatStateOf(GalleryStore.glassTint(appCtx))
+    var gridCols by mutableIntStateOf(GalleryStore.gridColumns(appCtx))
+    var sortDesc by mutableStateOf(GalleryStore.sortNewestFirst(appCtx))
+    var showHiddenAlbum by mutableStateOf(GalleryStore.showHiddenAlbum(appCtx))
+    var libraryFilter by mutableStateOf(GalleryStore.libraryFilter(appCtx))
+    var grouping by mutableStateOf(GalleryStore.grouping(appCtx))
+
+    var tab by mutableStateOf("Library")
+    var viewerItems by mutableStateOf<List<MediaItem>?>(null)
+    var viewerIndex by mutableStateOf(0)
+    var viewerFromTrash by mutableStateOf(false)
+    var detailActive by mutableStateOf(false)
+    var detailTitle by mutableStateOf("")
+    var detailSubtitle by mutableStateOf("")
+    var detailItems by mutableStateOf<List<MediaItem>>(emptyList())
+    var detailKind by mutableStateOf("")
+    var detailPersonId by mutableStateOf<String?>(null)
+    var editingItem by mutableStateOf<MediaItem?>(null)
+    var heroKey by mutableStateOf<String?>(null)
+    var heroRect by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var requestCloseViewer by mutableIntStateOf(0)
+    var slideshowItems by mutableStateOf<List<MediaItem>?>(null)
+    var slideshowTitle by mutableStateOf("")
+    var showSettings by mutableStateOf(false)
+    var hiddenUnlocked by mutableStateOf(false)
+
+    var toastMessage by mutableStateOf<String?>(null)
+    var toastActionLabel by mutableStateOf<String?>(null)
+    var toastAction by mutableStateOf<(() -> Unit)?>(null)
+    var toastKey by mutableIntStateOf(0)
+
+    var people by mutableStateOf<List<PersonCluster>>(emptyList())
+    var peopleState by mutableStateOf("idle")
+    var places by mutableStateOf<List<PlaceGroup>>(emptyList())
+    var geoLabels by mutableStateOf<Map<String, String>>(emptyMap())
+    var recentSearchVersion by mutableIntStateOf(0)
+    private var placesLoaded = false
+    var duplicateGroups by mutableStateOf<List<List<MediaItem>>>(emptyList())
+    var duplicatesState by mutableStateOf("idle")
+    var ocrMap by mutableStateOf<Map<String, String>>(emptyMap())
+    var labelMap by mutableStateOf<Map<String, String>>(emptyMap())
+    var aiIndexState by mutableStateOf("idle")
+    var personFavIds by mutableStateOf<Set<String>>(emptySet())
+    var collageItems by mutableStateOf<List<MediaItem>?>(null)
+    var markupItem by mutableStateOf<MediaItem?>(null)
+    var cleanupItem by mutableStateOf<MediaItem?>(null)
+    var videoEditItem by mutableStateOf<MediaItem?>(null)
+    var memoryEditItems by mutableStateOf<List<MediaItem>?>(null)
+    var memoryEditTitle by mutableStateOf("")
+    var pinnedKeys by mutableStateOf(GalleryStore.pinnedKeys(appCtx))
+    private var purgedOnce = false
+    private var heavyIndexRunning = false
+
+    fun applyPinnedKeys(keys: List<String>) {
+        pinnedKeys = keys
+        GalleryStore.savePinnedKeys(appCtx, keys)
+    }
+    fun togglePin(key: String) {
+        applyPinnedKeys(if (key in pinnedKeys) pinnedKeys - key else pinnedKeys + key)
+    }
+
+    var collapsedSections by mutableStateOf(GalleryStore.collapsedSections(appCtx))
+    var sectionOrder by mutableStateOf(GalleryStore.sectionOrder(appCtx))
+    fun toggleSectionCollapsed(id: String) {
+        val s = collapsedSections.toMutableSet()
+        if (id in s) s -= id else s += id
+        collapsedSections = s
+        GalleryStore.saveCollapsedSections(appCtx, s)
+    }
+    fun applyCollapsedSections(ids: Set<String>) {
+        collapsedSections = ids
+        GalleryStore.saveCollapsedSections(appCtx, ids)
+    }
+    fun moveSection(id: String, dir: Int) {
+        val list = sectionOrder.toMutableList()
+        val i = list.indexOf(id)
+        if (i < 0) return
+        val j = (i + dir).coerceIn(0, list.lastIndex)
+        if (j == i) return
+        list.removeAt(i); list.add(j, id)
+        sectionOrder = list
+        GalleryStore.saveSectionOrder(appCtx, list)
+    }
+    // Cached visible list: screens call visibleItems() on every recomposition, and a
+    // fresh list each time forced the grid to rebuild all its rows every frame.
+    private var visibleCache: List<MediaItem> = emptyList()
+    private var visibleDirty = true
+    private var lastReloadMs = 0L
+    private var reloading = false
+
+    var requestPermission: (() -> Unit)? = null
+    var requestPickPhotos: (() -> Unit)? = null
+    var requestPermanentDelete: ((List<MediaItem>) -> Unit)? = null
+    var requestUnlock: (() -> Unit)? = null
+
+    init {
+        refreshStoreState()
+    }
+
+    private fun refreshStoreState(invalidateVisible: Boolean = true) {
+        hidden = GalleryStore.hiddenKeys(appCtx)
+        trash = GalleryStore.trashMap(appCtx)
+        albums = GalleryStore.albums(appCtx)
+        val p = appCtx.getSharedPreferences("ganesh_gallery", Context.MODE_PRIVATE)
+        favTrue = p.getStringSet("fav_true", emptySet()) ?: emptySet()
+        favFalse = p.getStringSet("fav_false", emptySet()) ?: emptySet()
+        if (invalidateVisible) visibleDirty = true
+    }
+
+    fun reload(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (reloading || (allItems.isNotEmpty() && now - lastReloadMs < 3000))) return
+        lastReloadMs = now
+        scope.launch {
+            reloading = true
+            try {
+            // only show the spinner on the very first load — refreshes keep the
+            // current grid on screen instead of flashing a loading state
+            if (allItems.isEmpty()) loading = true
+            val real = withContext(Dispatchers.IO) {
+                hasAccess = PhotoRepository.hasReadAccess(appCtx)
+                val list = mutableListOf<MediaItem>()
+                list += PhotoRepository.loadAll(appCtx)
+                GalleryStore.pickedUris(appCtx).forEach { s ->
+                    val u = Uri.parse(s)
+                    if (list.none { it.uri == u }) PhotoRepository.itemForUri(appCtx, u)?.let { list += it }
+                }
+                list += externalItems
+                list.distinctBy { it.uri.toString() }.sortedByDescending { it.dateTakenMs }
+            }
+            refreshStoreState()
+            if (real.isEmpty()) {
+                useDemo = true
+                // keep any session-external items visible even in demo mode
+                allItems = if (externalItems.isNotEmpty()) (externalItems + SampleArt.demoItems()).distinctBy { it.key }.sortedByDescending { it.dateTakenMs }
+                else SampleArt.demoItems()
+            } else {
+                useDemo = false
+                allItems = real
+            }
+            placesLoaded = false
+            visibleDirty = true
+            loading = false
+            purgeExpiredTrash()
+            // NOTE: no ensurePlaces() here any more — the photo-library reload used to
+            // kick off a full EXIF scan of every photo, competing with thumbnail
+            // loading. Places are scanned (budgeted) when Collections/Search opens.
+            } finally {
+                reloading = false
+            }
+        }
+    }
+
+    fun visibleItems(): List<MediaItem> {
+        if (visibleDirty) {
+            val f = allItems.filter { it.key !in hidden && it.key !in trash }
+            visibleCache = if (sortDesc) f else f.reversed()
+            visibleDirty = false
+        }
+        return visibleCache
+    }
+
+    fun trashItems(): List<MediaItem> =
+        allItems.filter { it.key in trash }.sortedByDescending { trash[it.key] ?: 0L }
+
+    fun hiddenItems(): List<MediaItem> =
+        allItems.filter { it.key in hidden && it.key !in trash }.let { if (sortDesc) it else it.reversed() }
+
+    fun albumItems(album: CustomAlbum): List<MediaItem> {
+        val byKey = allItems.associateBy { it.key }
+        val got = album.keys.mapNotNull { byKey[it] }.filter { it.key !in trash }
+        return if (sortDesc) got else got.reversed()
+    }
+
+    fun isFav(item: MediaItem): Boolean = when {
+        item.key in favTrue -> true
+        item.key in favFalse -> false
+        else -> item.storeFavorite
+    }
+
+    fun setFav(item: MediaItem, value: Boolean) {
+        GalleryStore.setFavorite(appCtx, item, value)
+        refreshStoreState(invalidateVisible = false); favVersion++
+    }
+
+    fun setHidden(items: List<MediaItem>, hide: Boolean) {
+        items.forEach { GalleryStore.setHidden(appCtx, it.key, hide) }
+        refreshStoreState()
+    }
+
+    fun moveToTrash(items: List<MediaItem>, silent: Boolean = false) {
+        val keys = items.map { it.key }
+        GalleryStore.moveToTrash(appCtx, keys)
+        refreshStoreState()
+        if (!silent) showToast(if (keys.size == 1) "Moved to Recently Deleted" else "${keys.size} items moved to Recently Deleted", "Undo") {
+            restoreFromTrash(keys)
+        }
+    }
+
+    fun restoreFromTrash(keys: Collection<String>) {
+        GalleryStore.restoreFromTrash(appCtx, keys)
+        refreshStoreState()
+    }
+
+    /** iOS-style 30-day Recently Deleted expiry. Owned media deletes silently;
+     *  other apps' media goes through the system consent dialog (once). */
+    fun purgeExpiredTrash() {
+        if (purgedOnce) return
+        purgedOnce = true
+        val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+        val expiredKeys = trash.filterValues { it in 1 until cutoff }.keys
+        if (expiredKeys.isEmpty()) return
+        val expiredItems = allItems.filter { it.key in expiredKeys }
+        if (expiredItems.isEmpty()) {
+            GalleryStore.removeFromTrash(appCtx, expiredKeys); refreshStoreState(); return
+        }
+        scope.launch {
+            val needsConsent = mutableListOf<MediaItem>()
+            val silentlyDeleted = mutableListOf<String>()
+            withContext(Dispatchers.IO) {
+                expiredItems.forEach { item ->
+                    if (item.isDemo) silentlyDeleted += item.key
+                    else {
+                        val n = try { appCtx.contentResolver.delete(item.uri, null, null) } catch (_: Exception) { -1 }
+                        if (n > 0) silentlyDeleted += item.key else needsConsent += item
+                    }
+                }
+                if (silentlyDeleted.isNotEmpty()) GalleryStore.removeFromTrash(appCtx, silentlyDeleted)
+            }
+            refreshStoreState()
+            if (needsConsent.isNotEmpty()) requestPermanentDelete?.invoke(needsConsent)
+            else if (silentlyDeleted.isNotEmpty()) reload(force = true)
+        }
+    }
+
+    fun kickNextIndex() { ensurePlaces(); ensurePeople(); ensureDuplicates(); ensureAiIndex() }
+
+    fun ensureDuplicates() {
+        if (duplicatesState == "loading" || duplicatesState == "done" || heavyIndexRunning) return
+        duplicatesState = "loading"
+        heavyIndexRunning = true
+        scope.launch {
+            try {
+                val src = visibleItems().filter { !it.isVideo && !it.isDemo }
+                // Default pool (not IO): keeps hash/decode work off the thumbnail IO pool
+                duplicateGroups = withContext(Dispatchers.Default) { DuplicateFinder.find(appCtx, src) }
+                duplicatesState = "done"
+            } finally { heavyIndexRunning = false; kickNextIndex() }
+        }
+    }
+
+    /** OCR + labels index for Ask Photos, newest 150 photos, persisted across launches. */
+    fun ensureAiIndex() {
+        if (aiIndexState == "loading" || aiIndexState == "done" || heavyIndexRunning) return
+        aiIndexState = "loading"
+        heavyIndexRunning = true
+        scope.launch {
+            try {
+            var ocr = GalleryStore.aiMap(appCtx, "ocr")
+            var labels = GalleryStore.aiMap(appCtx, "lbl")
+            // publish copies: the working maps keep mutating on the IO thread
+            // while the UI reads ocrMap/labelMap concurrently
+            ocrMap = HashMap(ocr); labelMap = HashMap(labels)
+            val targets = visibleItems().filter { !it.isVideo && !it.isDemo }
+                .sortedByDescending { it.dateTakenMs }.take(250)
+            // Default pool (not IO): OCR decode work must not starve thumbnail loading
+            withContext(Dispatchers.Default) {
+                var changed = false
+                var count = 0
+                for (item in targets) {
+                    if (item.key !in ocr) {
+                        val txt = AiVision.recognizeText(appCtx, item)
+                        if (txt != null) { ocr[item.key] = txt; changed = true }
+                    }
+                    if (item.key !in labels) {
+                        val lbs = AiVision.labelsFor(appCtx, item)
+                        if (lbs.isNotEmpty()) { labels[item.key] = lbs.joinToString("|"); changed = true }
+                    }
+                    count++
+                    if (count % 15 == 0) {
+                        GalleryStore.saveAiMap(appCtx, "ocr", ocr); GalleryStore.saveAiMap(appCtx, "lbl", labels)
+                        withContext(Dispatchers.Main) { ocrMap = HashMap(ocr); labelMap = HashMap(labels) }
+                    }
+                }
+                if (changed) { GalleryStore.saveAiMap(appCtx, "ocr", ocr); GalleryStore.saveAiMap(appCtx, "lbl", labels) }
+            }
+            ocrMap = HashMap(ocr); labelMap = HashMap(labels)
+            aiIndexState = "done"
+            } finally { heavyIndexRunning = false; kickNextIndex() }
+        }
+    }
+
+    fun ocrTextFor(item: MediaItem): String = ocrMap[item.key] ?: ""
+    fun labelsForItem(item: MediaItem): List<String> =
+        labelMap[item.key]?.split("|")?.filter { it.isNotBlank() } ?: emptyList()
+
+    fun createAlbum(name: String, keys: List<String>) {
+        val list = GalleryStore.albums(appCtx)
+        val existing = list.firstOrNull { it.name == name }
+        if (existing == null) list += CustomAlbum(name, keys.toMutableList())
+        else keys.forEach { if (it !in existing.keys) existing.keys += it }
+        GalleryStore.saveAlbums(appCtx, list); albums = GalleryStore.albums(appCtx)
+    }
+
+    fun renameAlbum(oldName: String, newName: String) {
+        val list = GalleryStore.albums(appCtx)
+        list.firstOrNull { it.name == oldName }?.let { val idx = list.indexOf(it); list[idx] = it.copy(name = newName) }
+        GalleryStore.saveAlbums(appCtx, list); albums = GalleryStore.albums(appCtx)
+    }
+
+    fun deleteAlbum(name: String) {
+        val list = GalleryStore.albums(appCtx).filter { it.name != name }
+        GalleryStore.saveAlbums(appCtx, list); albums = GalleryStore.albums(appCtx)
+    }
+
+    fun setAlbumShared(name: String, shared: Boolean) {
+        val list = GalleryStore.albums(appCtx)
+        list.firstOrNull { it.name == name }?.shared = shared
+        GalleryStore.saveAlbums(appCtx, list); albums = GalleryStore.albums(appCtx)
+    }
+
+    fun addKeysToAlbum(name: String, keys: List<String>) {
+        GalleryStore.addToAlbum(appCtx, name, keys)
+        albums = GalleryStore.albums(appCtx)
+    }
+
+    // settings setters
+    fun applyAppearance(v: String) { appearance = v; GalleryStore.setAppearance(appCtx, v); onThemeChanged(v, glassTint) }
+    fun applyGlassTint(v: Float) { glassTint = v.coerceIn(0f, 1f); GalleryStore.setGlassTint(appCtx, v); onThemeChanged(appearance, glassTint) }
+    fun setGridColumns(v: Int) { gridCols = v.coerceIn(2, 6); GalleryStore.setGridColumns(appCtx, gridCols) }
+    fun applySortDesc(v: Boolean) { sortDesc = v; GalleryStore.setSortNewestFirst(appCtx, v); visibleDirty = true }
+    fun applyShowHiddenAlbum(v: Boolean) { showHiddenAlbum = v; GalleryStore.setShowHiddenAlbum(appCtx, v) }
+    fun applyLibraryFilter(v: String) { libraryFilter = v; GalleryStore.setLibraryFilter(appCtx, v) }
+    fun applyGrouping(v: String) { grouping = v; GalleryStore.setGrouping(appCtx, v) }
+
+    // navigation
+    fun openViewer(list: List<MediaItem>, index: Int, fromTrash: Boolean = false) {
+        if (list.isEmpty()) return
+        viewerItems = list; viewerIndex = index.coerceIn(0, list.lastIndex); viewerFromTrash = fromTrash
+    }
+    fun closeViewer() { viewerItems = null; requestCloseViewer = 0 }
+    fun openDetail(title: String, subtitle: String, items: List<MediaItem>, kind: String) {
+        detailTitle = title; detailSubtitle = subtitle; detailItems = items; detailKind = kind; detailActive = true
+        detailPersonId = if (kind == "person") people.firstOrNull { p -> p.items.map { it.key }.toSet() == items.map { it.key }.toSet() || (p.items.firstOrNull()?.key == items.firstOrNull()?.key) }?.id else null
+    }
+    fun closeDetail() { detailActive = false; detailItems = emptyList(); detailTitle = ""; detailSubtitle = ""; detailKind = "" }
+    fun startSlideshow(items: List<MediaItem>, title: String) {
+        if (items.isEmpty()) { showToast("No photos to play"); return }
+        slideshowItems = items; slideshowTitle = title
+    }
+    fun stopSlideshow() { slideshowItems = null; slideshowTitle = "" }
+
+    fun showToast(message: String, actionLabel: String? = null, action: (() -> Unit)? = null) {
+        toastMessage = message; toastActionLabel = actionLabel; toastAction = action; toastKey++
+    }
+
+    // people
+    fun ensurePeople() {
+        if (peopleState == "loading" || peopleState == "done" || heavyIndexRunning) return
+        peopleState = "loading"
+        heavyIndexRunning = true
+        scope.launch {
+            try {
+            val src = visibleItems()
+            // Default dispatcher (CPU pool): face detection must not compete with
+            // thumbnail decoding on the IO pool while the user is scrolling.
+            val hits = withContext(Dispatchers.Default) { FaceClusterer.detect(appCtx, src) }
+            var clusters = withContext(Dispatchers.Default) { FaceClusterer.cluster(hits) }
+            // removed people stay removed; stored merges re-apply after every rescan
+            val removedCovers = GalleryStore.personRemovedCovers(appCtx)
+            clusters = clusters.filter { it.cover.key !in removedCovers }
+            val merges = GalleryStore.personMerges(appCtx)
+            if (merges.isNotEmpty()) {
+                val byId = clusters.associateBy { it.id }.toMutableMap()
+                val merged = mutableListOf<PersonCluster>()
+                val mergedIndexById = mutableMapOf<String, Int>()
+                val consumed = mutableSetOf<String>()
+                for (c in clusters) {
+                    if (c.id in consumed) continue
+                    var targetId = c.id
+                    val seen = mutableSetOf<String>()
+                    while (merges[targetId] != null && seen.add(targetId)) targetId = merges[targetId]!!
+                    if (targetId != c.id && byId[targetId] != null) {
+                        val dst = byId[targetId]!!
+                        val allItems = (dst.items + c.items).distinctBy { it.key }
+                        val cover = if (c.items.size > dst.items.size) c.cover else dst.cover
+                        // Chain merges (A->B, B->C) must fold into the already-merged
+                        // entry for C instead of creating a second cluster with id C
+                        // (duplicate ids break keyed lists in the People UI).
+                        val existingIdx = mergedIndexById[targetId]
+                        if (existingIdx != null) {
+                            val prev = merged[existingIdx]
+                            merged[existingIdx] = prev.copy(
+                                items = (prev.items + c.items).distinctBy { it.key },
+                                cover = cover
+                            )
+                        } else {
+                            mergedIndexById[targetId] = merged.size
+                            merged += dst.copy(items = allItems, cover = cover)
+                        }
+                        consumed += c.id; consumed += targetId
+                    } else {
+                        mergedIndexById[c.id] = merged.size
+                        merged += c; consumed += c.id
+                    }
+                }
+                clusters = merged
+            }
+            clusters.forEach { c ->
+                val saved = GalleryStore.personName(appCtx, c.id)
+                if (saved.isNotBlank()) c.displayName = saved
+            }
+            personFavIds = GalleryStore.personFavIds(appCtx)
+            people = clusters.sortedWith(compareByDescending<PersonCluster> { it.id in personFavIds }.thenByDescending { it.items.size })
+            peopleState = "done"
+            } finally { heavyIndexRunning = false; kickNextIndex() }
+        }
+    }
+    fun forcePeople() { peopleState = "idle"; ensurePeople() }
+    fun personDisplayName(person: PersonCluster): String {
+        val saved = GalleryStore.personName(appCtx, person.id)
+        if (saved.isNotBlank()) return saved
+        if (person.displayName.isNotBlank()) return person.displayName
+        val idx = people.indexOfFirst { it.id == person.id }
+        return "Person ${(if (idx < 0) 1 else idx + 1)}"
+    }
+    fun nameCurrentDetailPerson(name: String) {
+        val id = detailPersonId ?: return
+        GalleryStore.setPersonName(appCtx, id, name)
+        people = people.map { if (it.id == id) it.copy(displayName = name) else it }
+        detailTitle = name
+    }
+
+    fun setPersonFavorite(person: PersonCluster, fav: Boolean) {
+        GalleryStore.setPersonFav(appCtx, person.id, fav)
+        personFavIds = GalleryStore.personFavIds(appCtx)
+        people = people.sortedWith(compareByDescending<PersonCluster> { it.id in personFavIds }.thenByDescending { it.items.size })
+    }
+
+    fun removeCurrentPerson() {
+        val id = detailPersonId ?: return
+        val person = people.firstOrNull { it.id == id } ?: return
+        GalleryStore.removePersonCover(appCtx, person.cover.key)
+        people = people.filter { it.id != id }
+    }
+
+    fun mergeCurrentPersonInto(target: PersonCluster) {
+        val srcId = detailPersonId ?: return
+        if (srcId == target.id) return
+        GalleryStore.putPersonMerge(appCtx, srcId, target.id)
+        val src = people.firstOrNull { it.id == srcId }
+        if (src == null) return
+        people = people.map { p ->
+            if (p.id == target.id) p.copy(items = (p.items + src.items).distinctBy { it.key })
+            else p
+        }.filter { it.id != srcId }
+        detailItems = people.firstOrNull { it.id == target.id }?.items ?: detailItems
+        detailPersonId = target.id
+        detailTitle = personDisplayName(target)
+    }
+
+    // places / geo
+    fun ensurePlaces() {
+        if (placesLoaded || heavyIndexRunning) return
+        placesLoaded = true
+        heavyIndexRunning = true
+        scope.launch {
+            try {
+            val cached = GalleryStore.latLonCache(appCtx)
+            var items = allItems
+            val updated = withContext(Dispatchers.IO) {
+                val list = items.toMutableList()
+                var changed = false
+                // Pass 1 (cheap, no file IO): apply previously cached GPS to every photo.
+                for (i in list.indices) {
+                    val it = list[i]
+                    if (it.isVideo || it.isDemo || it.lat != null) continue
+                    val c = cached[it.key]
+                    if (c != null && !(c.first == 0.0 && c.second == 0.0)) { list[i] = it.copy(lat = c.first, lon = c.second); changed = true }
+                }
+                // Pass 2 (budgeted file IO): EXIF-read at most the newest 300 photos
+                // per pass instead of every photo in the library, so thumbnails
+                // are never starved by the Places scan.
+                var budget = 300
+                val pendingLatLon = mutableMapOf<String, Pair<Double, Double>>()
+                for (i in list.indices) {
+                    if (budget <= 0) break
+                    val it = list[i]
+                    if (it.isVideo || it.isDemo || it.lat != null || it.isScreenshot) continue
+                    budget--
+                    val ll = PhotoRepository.exifLatLon(appCtx, it)
+                    if (ll != null) { pendingLatLon[it.key] = ll; list[i] = it.copy(lat = ll.first, lon = ll.second); changed = true }
+                }
+                // one whole-set write for the whole pass instead of one per photo
+                if (pendingLatLon.isNotEmpty()) GalleryStore.putLatLons(appCtx, pendingLatLon)
+                list
+            }
+            if (updated != items) { allItems = updated; items = updated; visibleDirty = true }
+            places = computePlaces(items)
+            // geocode labels for the biggest groups
+            val labels = withContext(Dispatchers.IO) {
+                val out = mutableMapOf<String, String>()
+                places.take(14).forEach { p ->
+                    val label = try {
+                        val results = android.location.Geocoder(appCtx).getFromLocation(p.lat, p.lon, 1)
+                        val a = results?.firstOrNull()
+                        listOfNotNull(a?.locality, a?.adminArea, a?.countryName).firstOrNull { it.isNotBlank() } ?: ""
+                    } catch (_: Exception) { "" }
+                    if (label.isNotBlank()) out[placeKey(p.lat, p.lon)] = label
+                }
+                out
+            }
+            if (labels.isNotEmpty()) geoLabels = geoLabels + labels
+            } finally { heavyIndexRunning = false; kickNextIndex() }
+        }
+    }
+
+    private fun placeKey(lat: Double, lon: Double): String = "${(lat * 2).roundToInt()},${(lon * 2).roundToInt()}"
+
+    fun computePlaces(items: List<MediaItem>): List<PlaceGroup> {
+        val geo = items.filter { it.lat != null && it.lon != null && !(it.lat == 0.0 && it.lon == 0.0) }
+        return geo.groupBy { placeKey(it.lat!!, it.lon!!) }.map { (_, group) ->
+            val lat = group.map { it.lat!! }.average(); val lon = group.map { it.lon!! }.average()
+            PlaceGroup(geoLabels[placeKey(lat, lon)] ?: "%.2f, %.2f".format(lat, lon), lat, lon, group)
+        }.sortedByDescending { it.items.size }
+    }
+
+    fun placeLabel(place: PlaceGroup): String = geoLabels[placeKey(place.lat, place.lon)] ?: place.label
+    fun placeLabelFor(item: MediaItem, lat: Double? = item.lat, lon: Double? = item.lon): String {
+        if (lat == null || lon == null) return ""
+        return geoLabels[placeKey(lat, lon)] ?: ""
+    }
+}
+
+// ---------------------------------------------------------------- activity
+
+class MainActivity : ComponentActivity() {
+    private var appearanceState by mutableStateOf("System")
+    private var glassTintState by mutableFloatStateOf(0.5f)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        appearanceState = GalleryStore.appearance(this)
+        glassTintState = GalleryStore.glassTint(this)
+        applyBarStyle(appearanceState)
+        val initialUris = parseIncomingUris(intent)
+        val openFirst = initialUris.isNotEmpty()
+        setContent {
+            GaneshGalleryTheme(appearanceMode = appearanceState, glassTint = glassTintState) {
+                GalleryApp(
+                    initialUris = initialUris, openFirst = openFirst,
+                    onThemeChanged = { mode, tint ->
+                        appearanceState = mode; glassTintState = tint; applyBarStyle(mode)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun applyBarStyle(mode: String) {
+        val wantDark = when (mode) {
+            "Dark" -> true; "Light" -> false
+            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        if (wantDark) enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        ) else enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
+            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
+        )
+    }
+
+    companion object {
+        @Suppress("DEPRECATION")
+        fun parseIncomingUris(intent: Intent?): List<Uri> {
+            if (intent == null) return emptyList()
+            val uris = when (intent.action) {
+                Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.toList() ?: emptyList()
+                Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+                else -> emptyList()
+            }
+            // Only content:// URIs: file:// paths supplied by other apps/browsers
+            // must never be opened by this app (arbitrary local file access).
+            // Cap the count so a hostile sender can't flood the picked-items store.
+            return uris.filter { it.scheme == "content" }.take(50)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- app root
+
+@Composable
+fun GalleryApp(initialUris: List<Uri>, openFirst: Boolean, onThemeChanged: (String, Float) -> Unit) {
+    val ctx = LocalContext.current
+    val ctrl = remember { GalleryController(ctx.applicationContext, onThemeChanged) }
+
+    // permissions
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        ctrl.hasAccess = PhotoRepository.hasReadAccess(ctx)
+        ctrl.reload(force = true)
+    }
+    ctrl.requestPermission = { permissionLauncher.launch(PhotoRepository.requiredPermissions()) }
+
+    // photo picker (works without broad library access)
+    val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { u ->
+                try { ctx.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+            }
+            GalleryStore.addPicked(ctx, uris)
+            ctrl.showToast("${uris.size} photo(s) added to your library")
+            ctrl.reload(force = true)
+        }
+    }
+    ctrl.requestPickPhotos = {
+        pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+    }
+
+    // permanent delete via system consent dialog (API 30+)
+    val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        ctrl.reload(force = true)
+    }
+    ctrl.requestPermanentDelete = { items ->
+        ctrl.scope.launch {
+            val real = items.filter { !it.isDemo }
+            var handled = false
+            if (Build.VERSION.SDK_INT >= 30 && real.isNotEmpty()) {
+                try {
+                    val sender = MediaStore.createDeleteRequest(ctx.contentResolver, real.map { it.uri })
+                    deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build())
+                    handled = true
+                } catch (_: Exception) {}
+            }
+            if (!handled) {
+                withContext(Dispatchers.IO) {
+                    real.forEach { try { ctx.contentResolver.delete(it.uri, null, null) } catch (_: Exception) {} }
+                    GalleryStore.removeFromTrash(ctx, items.map { it.key })
+                }
+                ctrl.reload(force = true)
+                Toast.makeText(ctx, "Deleted permanently", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // hidden album unlock (device credential)
+    val unlockLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == android.app.Activity.RESULT_OK) ctrl.hiddenUnlocked = true
+        else Toast.makeText(ctx, "Hidden album stays locked", Toast.LENGTH_SHORT).show()
+    }
+    ctrl.requestUnlock = {
+        val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km == null || !km.isKeyguardSecure) ctrl.hiddenUnlocked = true
+        else {
+            val intent = km.createConfirmDeviceCredentialIntent("Unlock Hidden Album", "Confirm your screen lock to view hidden photos.")
+            if (intent != null) unlockLauncher.launch(intent) else ctrl.hiddenUnlocked = true
+        }
+    }
+
+    LaunchedEffect(initialUris) {
+        PhotosWidgetProvider.requestUpdateAll(ctx)
+        ctrl.hasAccess = PhotoRepository.hasReadAccess(ctx)
+        if (initialUris.isNotEmpty()) {
+            val resolved = withContext(Dispatchers.IO) { initialUris.mapNotNull { PhotoRepository.itemForUri(ctx, it) } }
+            ctrl.externalItems = resolved
+            ctrl.reload(force = true)
+            if (openFirst && resolved.isNotEmpty()) delay(350).also { ctrl.openViewer(resolved, 0) }
+        } else {
+            ctrl.reload(force = true)
+        }
+    }
+
+    // refresh when returning / when MediaStore changes
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, ctrl) {
+        var first = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (first) first = false
+                else {
+                    // Only reload when access actually changed. Real library changes
+                    // arrive via the MediaStore observer below; reloading the whole
+                    // library on every resume made returning to the app feel slow.
+                    val now = PhotoRepository.hasReadAccess(ctx)
+                    if (now != ctrl.hasAccess) { ctrl.hasAccess = now; ctrl.reload(force = true) }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(ctrl) {
+        val handler = Handler(Looper.getMainLooper())
+        var pending: Runnable? = null
+        val observer = object : android.database.ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                pending?.let { handler.removeCallbacks(it) }
+                val r = Runnable { ctrl.reload(force = true) }
+                pending = r; handler.postDelayed(r, 700)
+            }
+        }
+        try {
+            ctx.contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+            ctx.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+        } catch (_: Exception) {}
+        onDispose {
+            pending?.let { handler.removeCallbacks(it) }
+            try { ctx.contentResolver.unregisterContentObserver(observer) } catch (_: Exception) {}
+        }
+    }
+
+    BackHandler(enabled = ctrl.slideshowItems != null) { ctrl.stopSlideshow() }
+    BackHandler(enabled = ctrl.markupItem != null) { ctrl.markupItem = null }
+    BackHandler(enabled = ctrl.cleanupItem != null) { ctrl.cleanupItem = null }
+    BackHandler(enabled = ctrl.videoEditItem != null) { ctrl.videoEditItem = null }
+    BackHandler(enabled = ctrl.collageItems != null) { ctrl.collageItems = null }
+    BackHandler(enabled = ctrl.memoryEditItems != null) { ctrl.memoryEditItems = null }
+    BackHandler(enabled = ctrl.editingItem == null && ctrl.viewerItems != null) { ctrl.requestCloseViewer++ }
+    BackHandler(enabled = ctrl.viewerItems == null && ctrl.detailActive) { ctrl.closeDetail() }
+    BackHandler(enabled = ctrl.showSettings && ctrl.viewerItems == null && !ctrl.detailActive) { ctrl.showSettings = false }
+
+    val palette = LocalIosPalette.current
+    var lastViewerItems by remember { mutableStateOf<List<MediaItem>?>(null) }
+    LaunchedEffect(ctrl.viewerItems) {
+        val v = ctrl.viewerItems
+        if (v != null) lastViewerItems = v
+        else { delay(280); lastViewerItems = null }
+    }
+    // Library photos sit behind the status bar (image 2): white status icons there,
+    // normal light/dark icons on every other screen.
+    LaunchedEffect(ctrl.tab, ctrl.detailActive, ctrl.viewerItems, ctrl.slideshowItems, palette.isDark) {
+        val activity = ctx as? ComponentActivity ?: return@LaunchedEffect
+        val overPhotos = ctrl.tab == "Library" && !ctrl.detailActive && ctrl.viewerItems == null && ctrl.slideshowItems == null && ctrl.editingItem == null
+        if (overPhotos || palette.isDark) {
+            activity.enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            )
+        } else {
+            activity.enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
+                navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK)
+            )
+        }
+    }
+    val hazeState = remember { HazeState() }
+    LiquidGlassAmbientBackground(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
+        when {
+            ctrl.slideshowItems != null -> SlideshowScreen(ctrl)
+            ctrl.markupItem != null -> MarkupScreen(ctrl, ctrl.markupItem!!)
+            ctrl.cleanupItem != null -> CleanupScreen(ctrl, ctrl.cleanupItem!!)
+            ctrl.videoEditItem != null -> VideoEditScreen(ctrl, ctrl.videoEditItem!!)
+            ctrl.collageItems != null -> CollageScreen(ctrl, ctrl.collageItems!!)
+            ctrl.memoryEditItems != null -> MemoryEditScreen(ctrl, ctrl.memoryEditItems!!, ctrl.memoryEditTitle)
+            ctrl.editingItem != null -> EditScreen(ctrl, ctrl.editingItem!!)
+            ctrl.viewerItems != null || lastViewerItems != null -> {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = ctrl.viewerItems != null,
+                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                        androidx.compose.animation.scaleIn(initialScale = 0.93f, animationSpec = androidx.compose.animation.core.spring()),
+                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +
+                        androidx.compose.animation.scaleOut(targetScale = 0.95f, animationSpec = androidx.compose.animation.core.tween(200)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    lastViewerItems?.let { ViewerScreen(ctrl, it) }
+                }
+            }
+            ctrl.detailActive -> Box(Modifier.fillMaxSize().statusBarsPadding()) { DetailScreen(ctrl) }
+            ctrl.showSettings -> Box(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) { SettingsScreen(ctrl) }
+            else -> {
+                Box(Modifier.fillMaxSize()) {
+                    Column(
+                        if (ctrl.tab == "Library") Modifier.fillMaxSize()
+                        else Modifier.fillMaxSize().statusBarsPadding()
+                    ) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            when (ctrl.tab) {
+                                "Collections" -> CollectionsScreen(ctrl)
+                                "Search" -> SearchScreen(ctrl)
+                                else -> LibraryScreen(ctrl)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+        if (ctrl.viewerItems == null && lastViewerItems == null && ctrl.slideshowItems == null &&
+            ctrl.editingItem == null && ctrl.markupItem == null && ctrl.cleanupItem == null &&
+            ctrl.videoEditItem == null && ctrl.collageItems == null && ctrl.memoryEditItems == null &&
+            !ctrl.detailActive && !ctrl.showSettings
+        ) {
+            FloatingTabBar(ctrl, Modifier.align(Alignment.BottomCenter), hazeState)
+        }
+        ctrl.toastMessage?.let { msg ->
+            key(ctrl.toastKey) {
+                GlassToast(msg, ctrl.toastActionLabel, ctrl.toastAction) {
+                    ctrl.toastMessage = null; ctrl.toastActionLabel = null; ctrl.toastAction = null
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeState: HazeState? = null) {
+    val palette = LocalIosPalette.current
+    val haptic = LocalHapticFeedback.current
+    @Composable fun DarkCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, active: Boolean, onClick: () -> Unit) {
+        Box(
+            Modifier.size(50.dp).clip(CircleShape)
+                .then(
+                    if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 24.dp; this.backgroundColor = Color(0xFF17171C).copy(alpha = 0.72f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                    else Modifier.background(Color(0xFF17171C).copy(alpha = 0.78f))
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = desc, tint = if (active) Color(0xFF409CFF) else Color.White, modifier = Modifier.size(24.dp))
+        }
+    }
+    if (ctrl.tab == "Library") {
+        // image 2 bar: [library icon] ( Years | Months | All ) [search]
+        Row(
+            modifier.navigationBarsPadding().padding(bottom = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            DarkCircle(Icons.Filled.PhotoLibrary, "Library / Collections", active = true) {
+                // tapping the library button again opens Collections, like iOS Photos
+                ctrl.tab = "Collections"
+            }
+            Box(
+                Modifier.clip(RoundedCornerShape(50))
+                    .then(
+                        if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 24.dp; this.backgroundColor = Color(0xFF17171C).copy(alpha = 0.72f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                        else Modifier.background(Color(0xFF17171C).copy(alpha = 0.78f))
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                    .padding(4.dp)
+            ) {
+                val segOptions = listOf("Years", "Months", "All")
+                val segWidths = listOf(64.dp, 76.dp, 52.dp)
+                val selIdx = segOptions.indexOf(ctrl.grouping).coerceAtLeast(0)
+                val indOffset by androidx.compose.animation.core.animateDpAsState(
+                    segWidths.take(selIdx).fold(0.dp) { a, b -> a + b }, spring(), label = "segOff"
+                )
+                val indWidth by androidx.compose.animation.core.animateDpAsState(segWidths[selIdx], spring(), label = "segW")
+                Box(
+                    Modifier.offset(x = indOffset).width(indWidth).height(38.dp)
+                        .clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.24f))
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    segOptions.forEachIndexed { idx, opt ->
+                        val sel = ctrl.grouping == opt
+                        val textColor by animateColorAsState(
+                            if (sel) Color.White else Color.White.copy(alpha = 0.72f), spring(), label = "segTxt"
+                        )
+                        Box(
+                            Modifier.width(segWidths[idx])
+                                .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ctrl.applyGrouping(opt) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(opt, color = textColor, fontSize = 13.sp, maxLines = 1, softWrap = false,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
+            DarkCircle(Icons.Outlined.Search, "Search", active = false) { ctrl.tab = "Search" }
+        }
+    } else {
+        // Collections / Search: light glass tab pill (Library | Collections) + detached search circle
+        val tabs = listOf(
+            Triple("Library", Icons.Filled.PhotoLibrary, "Library"),
+            Triple("Collections", Icons.Filled.Collections, "Collections")
+        )
+        Row(
+            modifier.navigationBarsPadding().padding(bottom = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                Modifier.shadow(10.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
+                    .then(
+                        if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 22.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.85f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                        else Modifier.background(palette.surfaceElevated.copy(alpha = 0.92f))
+                    )
+                    .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(50))
+                    .padding(5.dp)
+            ) {
+                val selIdx = tabs.indexOfFirst { it.first == ctrl.tab }
+                val indOff by androidx.compose.animation.core.animateDpAsState(
+                    if (selIdx < 0) 0.dp else (selIdx * 82).dp, spring(), label = "tabOff"
+                )
+                val indW by androidx.compose.animation.core.animateDpAsState(
+                    if (selIdx < 0) 0.dp else 82.dp, spring(), label = "tabW"
+                )
+                Box(
+                    Modifier.offset(x = indOff).width(indW).height(49.dp)
+                        .clip(RoundedCornerShape(50)).background(palette.blue.copy(alpha = 0.16f))
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    tabs.forEach { (id, icon, label) ->
+                        val sel = ctrl.tab == id
+                        val iconScale by animateFloatAsState(if (sel) 1.12f else 1f, spring(), label = "tabIconScale")
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.width(82.dp)
+                                .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ctrl.tab = id }
+                                .padding(vertical = 7.dp, horizontal = 4.dp)
+                        ) {
+                            Icon(
+                                icon, contentDescription = label,
+                                tint = if (sel) palette.blue else palette.textSecondary,
+                                modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                            )
+                            Text(label, color = if (sel) palette.blue else palette.textSecondary, fontSize = 10.sp, maxLines = 1, softWrap = false,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
+            val searchActive = ctrl.tab == "Search"
+            Box(
+                Modifier.size(54.dp).shadow(10.dp, CircleShape).clip(CircleShape)
+                    .then(
+                        if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 22.dp; this.backgroundColor = if (searchActive) palette.blue.copy(alpha = 0.45f) else palette.surfaceElevated.copy(alpha = 0.85f) } else Modifier.background(if (searchActive) palette.blue.copy(alpha = 0.18f) else palette.surfaceElevated.copy(alpha = 0.92f))
+                    )
+                    .border(1.dp, palette.glassBorderHighlight, CircleShape)
+                    .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ctrl.tab = "Search" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Search, contentDescription = "Search",
+                    tint = if (searchActive) palette.blue else palette.textPrimary, modifier = Modifier.size(23.dp))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+@Composable
+fun SettingsScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val settingsScope = rememberCoroutineScope()
+    var tintPct by remember { mutableFloatStateOf(ctrl.glassTint * 100f) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LiquidGlassCircleButton(onClick = { ctrl.showSettings = false }) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Text("Settings", color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(18.dp))
+
+        SettingsSection("Appearance")
+        SegmentedGlass(listOf("System", "Light", "Dark"), ctrl.appearance, { ctrl.applyAppearance(it) }, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Liquid Glass", color = palette.textPrimary, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Text(when { tintPct < 25f -> "Ultraclear"; tintPct < 70f -> "Balanced"; else -> "Fully Tinted" },
+                color = palette.textSecondary, fontSize = 13.sp)
+        }
+        Slider(
+            value = tintPct, onValueChange = { tintPct = it; ctrl.applyGlassTint(it / 100f) }, valueRange = 0f..100f,
+            colors = SliderDefaults.colors(thumbColor = palette.blue, activeTrackColor = palette.blue, inactiveTrackColor = palette.surfaceElevated)
+        )
+        Row(Modifier.fillMaxWidth()) {
+            Text("Ultraclear", color = palette.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("Fully Tinted", color = palette.textSecondary, fontSize = 12.sp)
+        }
+
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("Library")
+        SettingSwitchRow(Icons.Filled.Sort, "Newest First", "Sort photos by capture date", ctrl.sortDesc) { ctrl.applySortDesc(it) }
+        SettingNavRow(Icons.Filled.GridOn, "Grid Size", "${ctrl.gridCols} across") { ctrl.setGridColumns(if (ctrl.gridCols >= 6) 2 else ctrl.gridCols + 1) }
+        SettingActionRow(Icons.Filled.ZoomIn, "Larger Thumbnails") { ctrl.setGridColumns(ctrl.gridCols - 1) }
+        SettingActionRow(Icons.Filled.ZoomOut, "Smaller Thumbnails") { ctrl.setGridColumns(ctrl.gridCols + 1) }
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Grouping", color = palette.textPrimary, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        }
+        SegmentedGlass(listOf("Years", "Months", "Days", "All"), ctrl.grouping, { ctrl.applyGrouping(it) }, Modifier.fillMaxWidth())
+
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("Privacy")
+        SettingSwitchRow(Icons.Filled.VisibilityOff, "Show Hidden Album", "Hidden appears in Collections", ctrl.showHiddenAlbum) { ctrl.applyShowHiddenAlbum(it) }
+        SettingNavRow(Icons.Filled.Lock, "Hidden Photos", "${ctrl.hiddenItems().size} • ${if (ctrl.hiddenUnlocked) "Unlocked" else "Locked"}") { ctrl.requestUnlock?.invoke() }
+        SettingNavRow(Icons.Filled.Delete, "Recently Deleted", "${ctrl.trashItems().size} items") {
+            ctrl.openDetail("Recently Deleted", "Items are permanently deleted after 30 days", ctrl.trashItems(), "trash")
+            ctrl.showSettings = false
+        }
+
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("Access")
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = palette.blue, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Photo Library Access", color = palette.textPrimary, fontSize = 16.sp)
+                Text(if (ctrl.hasAccess) "Allowed — showing your photos" else "Not allowed — showing sample photos", color = palette.textSecondary, fontSize = 13.sp)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassPillButton(onClick = { ctrl.requestPermission?.invoke() }, modifier = Modifier.weight(1f)) {
+                Text("Allow Access", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            LiquidGlassPillButton(onClick = { ctrl.requestPickPhotos?.invoke() }, modifier = Modifier.weight(1f)) {
+                Text("Pick Photos", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        LiquidGlassPillButton(onClick = {
+            settingsScope.launch {
+                val pool = ctrl.visibleItems()
+                if (pool.isEmpty()) toast(ctx, "No photos to shuffle")
+                else {
+                    val pick = pool.random()
+                    val bmp = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, pick, 1600) }
+                    val ok = bmp != null && PhotoActions.setWallpaper(ctx, bmp)
+                    toast(ctx, if (ok) "Wallpaper shuffled to ${pick.displayName}" else "Couldn't set wallpaper")
+                }
+            }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Shuffle, contentDescription = null, tint = palette.blue, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Shuffle Wallpaper", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("About")
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).liquidGlass(RoundedCornerShape(20.dp), palette, elevated = true).padding(16.dp)
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = Color(0xFFFF9500), modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Photos", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text("Ganesh Gallery • Version 1.0", color = palette.textSecondary, fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("An iOS 27 Liquid Glass gallery for Android: library, collections, memories, people, places, search, full-screen viewer and a working editor — all on-device, no account needed.",
+                    color = palette.textSecondary, fontSize = 14.sp, lineHeight = 19.sp)
+            }
+        }
+        Spacer(Modifier.height(40.dp))
+    }
+}
+
+@Composable
+fun SettingsSection(title: String) {
+    val palette = LocalIosPalette.current
+    Text(title.uppercase(), color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 8.dp))
+}
+
+@Composable
+fun SettingSwitchRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val palette = LocalIosPalette.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = palette.blue, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = palette.textPrimary, fontSize = 16.sp)
+            Text(subtitle, color = palette.textSecondary, fontSize = 13.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = palette.green, uncheckedThumbColor = Color.White, uncheckedTrackColor = palette.switchOffTrack))
+    }
+}
+
+@Composable
+fun SettingNavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    val palette = LocalIosPalette.current
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = palette.blue, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = palette.textPrimary, fontSize = 16.sp)
+            Text(subtitle, color = palette.textSecondary, fontSize = 13.sp)
+        }
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = palette.textSecondary)
+    }
+}
+
+@Composable
+fun SettingActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
+    SettingNavRow(icon, title, "", onClick)
+}

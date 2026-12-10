@@ -1,0 +1,1799 @@
+package com.ganesh.gallery
+
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.app.Presentation
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Bundle
+import android.view.Display
+import android.widget.ImageView
+import android.widget.VideoView
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.roundToInt
+
+// ---------------------------------------------------------------- video player
+
+@Composable
+fun VideoPlayer(item: MediaItem, active: Boolean, modifier: Modifier = Modifier, onCompletion: (() -> Unit)? = null, showControls: Boolean = true, controlsBottomPadding: androidx.compose.ui.unit.Dp = 8.dp, loop: Boolean = false, bounce: Boolean = false, startMuted: Boolean = false) {
+    val palette = LocalIosPalette.current
+    var videoView by remember(item.key) { mutableStateOf<VideoView?>(null) }
+    var player by remember(item.key) { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember(item.key) { mutableStateOf(false) }
+    var positionMs by remember(item.key) { mutableIntStateOf(0) }
+    var durationMs by remember(item.key) { mutableIntStateOf(0) }
+    var muted by remember(item.key) { mutableStateOf(startMuted) }
+    var prepared by remember(item.key) { mutableStateOf(false) }
+
+    LaunchedEffect(active, prepared) {
+        val vv = videoView
+        if (vv != null && prepared) {
+            if (active) { try { vv.start(); playing = true } catch (_: Exception) {} }
+            else { try { if (vv.isPlaying) vv.pause() } catch (_: Exception) {}; playing = false }
+        }
+    }
+    var bounceDir by remember(item.key) { mutableFloatStateOf(1f) }
+    LaunchedEffect(playing, active, bounce) {
+        if (bounce) {
+            while (playing && active) {
+                delay(120)
+                val vv = videoView ?: continue
+                val pos = vv.currentPosition
+                if (durationMs > 0) {
+                    if (bounceDir > 0f && pos >= durationMs - 250) {
+                        bounceDir = -1f
+                        try { player?.playbackParams = android.media.PlaybackParams().setSpeed(-1f) }
+                        catch (_: Exception) { vv.seekTo((durationMs - 300).coerceAtLeast(0)) }
+                    } else if (bounceDir < 0f && pos <= 250) {
+                        bounceDir = 1f
+                        try { player?.playbackParams = android.media.PlaybackParams().setSpeed(1f) }
+                        catch (_: Exception) { vv.seekTo(0) }
+                    }
+                }
+            }
+        } else {
+            try { player?.playbackParams = android.media.PlaybackParams().setSpeed(1f) } catch (_: Exception) {}
+        }
+    }
+    LaunchedEffect(playing, active) {
+        while (playing && active) {
+            delay(300)
+            videoView?.let { positionMs = it.currentPosition; if (durationMs == 0) durationMs = it.duration.coerceAtLeast(0) }
+        }
+    }
+
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    setOnPreparedListener { mp ->
+                        player = mp; prepared = true
+                        mp.isLooping = loop
+                        mp.setVolume(if (startMuted) 0f else 1f, if (startMuted) 0f else 1f)
+                        durationMs = mp.duration.coerceAtLeast(0)
+                        setOnCompletionListener {
+                            if (!bounce) { playing = false; positionMs = 0; onCompletion?.invoke() }
+                        }
+                    }
+                    setVideoURI(item.uri)
+                }.also { videoView = it }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!prepared) {
+            androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp))
+        }
+        if (showControls && prepared) {
+            Box(
+                Modifier.align(Alignment.Center).size(64.dp).clip(CircleShape).background(Color.Black.copy(alpha = if (playing) 0.22f else 0.45f))
+                    .clickable {
+                        val vv = videoView ?: return@clickable
+                        if (vv.isPlaying) { vv.pause(); playing = false } else { vv.start(); playing = true }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(34.dp))
+            }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = controlsBottomPadding)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(fmtDuration(positionMs.toLong()), color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                        onValueChange = { frac ->
+                            val target = (frac * durationMs).toInt()
+                            videoView?.seekTo(target); positionMs = target
+                        },
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.35f)),
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                    )
+                    Text(fmtDuration(durationMs.toLong()), color = Color.White, fontSize = 12.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, contentDescription = "Mute", tint = Color.White,
+                        modifier = Modifier.size(20.dp).clip(CircleShape).clickable {
+                            muted = !muted; player?.setVolume(if (muted) 0f else 1f, if (muted) 0f else 1f)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- viewer
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun ViewerScreen(ctrl: GalleryController, sourceItems: List<MediaItem>) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var currentList by remember(sourceItems) { mutableStateOf(sourceItems) }
+    var chrome by remember { mutableStateOf(true) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var showAlbumPicker by remember { mutableStateOf(false) }
+    var showShare by remember { mutableStateOf(false) }
+    var showCreateShared by remember { mutableStateOf(false) }
+    val filmState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    if (currentList.isEmpty()) {
+        LaunchedEffect(Unit) { ctrl.closeViewer() }
+        Box(Modifier.fillMaxSize().background(palette.background))
+        return
+    }
+    val initialPage = remember { ctrl.viewerIndex.coerceIn(0, currentList.lastIndex) }
+    val heroAnim = remember { Animatable(if (ctrl.heroKey != null && ctrl.heroRect != null) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (heroAnim.value < 1f) heroAnim.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow))
+    }
+    fun closeWithHero() {
+        if (ctrl.heroKey != null && heroAnim.value > 0f) {
+            scope.launch {
+                heroAnim.animateTo(0f, tween(240))
+                ctrl.closeViewer()
+            }
+        } else ctrl.closeViewer()
+    }
+    val startCloseReq = remember { ctrl.requestCloseViewer }
+    LaunchedEffect(ctrl.requestCloseViewer) {
+        if (ctrl.requestCloseViewer != startCloseReq) closeWithHero()
+    }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { currentList.size })
+    val currentIdx = pagerState.currentPage.coerceIn(0, currentList.lastIndex)
+    val item = currentList[currentIdx]
+    val isFav = ctrl.isFav(item)
+    var dismissOffsetY by remember { mutableFloatStateOf(0f) }
+
+    val filmDensity = androidx.compose.ui.platform.LocalDensity.current.density
+    LaunchedEffect(pagerState.currentPage) {
+        ctrl.viewerIndex = pagerState.currentPage
+        if (currentList.size > 1) {
+            val viewport = filmState.layoutInfo.viewportSize.width
+            val itemPx = (50f * filmDensity).toInt()
+            val centerOffset = (viewport / 2 - itemPx / 2)
+            filmState.animateScrollToItem(pagerState.currentPage.coerceIn(0, currentList.lastIndex), scrollOffset = centerOffset)
+        }
+    }
+    val badgeText = when {
+        item.isVideo -> "VIDEO"
+        item.isLiveCandidate -> "LIVE PHOTO"
+        item.isScreenshot -> "SCREENSHOT"
+        item.isPanorama -> "PANORAMA"
+        item.isPortraitOrientation -> "PORTRAIT"
+        else -> null
+    }
+
+    fun removeCurrent(restore: () -> Unit) {
+        val idx = currentIdx
+        val removed = currentList[idx]
+        currentList = currentList.filterIndexed { i, _ -> i != idx }
+        ctrl.showToast(if (ctrl.viewerFromTrash) "Deleted" else "Moved to Recently Deleted", "Undo") { restore() }
+        scope.launch {
+            if (currentList.isEmpty()) ctrl.closeViewer()
+            else pagerState.scrollToPage(minOf(idx, currentList.lastIndex))
+        }
+        @Suppress("UNUSED_EXPRESSION") removed
+    }
+
+    val viewerHaze = remember { HazeState() }
+    // frosted glass circle for the viewer chrome (image 1) — real backdrop blur
+    @Composable fun ViewerGlassCircle(onClick: () -> Unit, size: Dp = 54.dp, content: @Composable BoxScope.() -> Unit) {
+        Box(
+            Modifier.size(size).shadow(8.dp, CircleShape).clip(CircleShape)
+                .hazeEffect(viewerHaze) { this.blurRadius = 20.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.88f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                .border(1.dp, palette.glassBorderHighlight, CircleShape)
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center, content = content
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(palette.background).graphicsLayer { translationY = dismissOffsetY }) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize().hazeSource(viewerHaze),
+            userScrollEnabled = true
+        ) { page ->
+            // list can shrink mid-layout (delete/undo) before the pager re-measures
+            val pageItem = currentList.getOrNull(page)
+            if (pageItem != null) Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                    val af = kotlin.math.abs(pageOffset).coerceAtMost(1f)
+                    scaleX = 1f - af * 0.07f
+                    scaleY = 1f - af * 0.07f
+                    alpha = 1f - af * 0.3f
+                }
+            ) {
+            ZoomablePage(
+                item = pageItem, ctrl = ctrl,
+                isCurrent = page == pagerState.currentPage,
+                heroProgress = heroAnim.value,
+                heroRect = if (page == initialPage) ctrl.heroRect else null,
+                onToggleChrome = { chrome = !chrome },
+                onSwipeDismiss = { dy -> dismissOffsetY = dy },
+                onDismiss = { ctrl.closeViewer() },
+                onHorizontalSwipe = { dir ->
+                    scope.launch {
+                        val target = (currentIdx + dir).coerceIn(0, currentList.lastIndex)
+                        if (target != currentIdx) pagerState.animateScrollToPage(target)
+                    }
+                }
+            )
+            }
+        }
+
+        if (chrome) {
+            // ── top bar: back ‹ · date pill · •••  (image 1) ──
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ViewerGlassCircle(onClick = { closeWithHero() }, size = 44.dp) {
+                    Icon(Icons.Filled.ChevronLeft, contentDescription = "Back", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.shadow(8.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
+                        .hazeEffect(viewerHaze) { this.blurRadius = 20.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.85f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                        .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(50))
+                        .padding(horizontal = 20.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(fmtDateShort(item.dateTakenMs), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(fmtTime(item.dateTakenMs), color = palette.textSecondary, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                ViewerGlassCircle(onClick = { showMore = true }, size = 44.dp) {
+                    Icon(Icons.Filled.MoreHoriz, contentDescription = "More", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
+                }
+            }
+            // ── media-type badge (left) · favorite star + dismiss chevron (right) ──
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 104.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (badgeText != null) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                            .border(1.2.dp, palette.textSecondary.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (item.isVideo) Icons.Filled.PlayArrow else Icons.Filled.Person,
+                                contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(badgeText, color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                ViewerGlassCircle(onClick = {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    ctrl.setFav(item, !isFav)
+                }, size = 38.dp) {
+                    Icon(
+                        if (isFav) Icons.Filled.Star else Icons.Filled.StarBorder,
+                        contentDescription = "Favorite", tint = if (isFav) Color(0xFFFF9F0A) else palette.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                ViewerGlassCircle(onClick = { closeWithHero() }, size = 38.dp) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Back to library", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                }
+            }
+            // ── bottom: filmstrip + circle toolbar (image 1) ──
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)
+            ) {
+                if (currentList.size > 1) {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        state = filmState,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        itemsIndexed(currentList, key = { _, it -> it.key }) { idx, thumb ->
+                            val sel = idx == currentIdx
+                            Box(
+                                Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                                    .border(if (sel) 2.5.dp else 0.dp, Color(0xFF0A84FF), RoundedCornerShape(10.dp))
+                                    .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
+                            ) {
+                                MediaThumb(thumb, Modifier.fillMaxSize(), requestPx = 160)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ViewerGlassCircle(onClick = { showShare = true }, size = 54.dp) {
+                        Icon(Icons.Outlined.Share, contentDescription = "Share", tint = palette.textPrimary, modifier = Modifier.size(23.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier.shadow(8.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
+                            .hazeEffect(viewerHaze) { this.blurRadius = 20.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.88f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                            .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        @Composable fun ToolIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color, onClick: () -> Unit) {
+                            Box(
+                                Modifier.clip(CircleShape).clickable { onClick() }.padding(horizontal = 14.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+                            }
+                        }
+                        if (ctrl.viewerFromTrash) {
+                            ToolIcon(Icons.Filled.Restore, "Recover", palette.textPrimary) {
+                                ctrl.restoreFromTrash(listOf(item.key))
+                                currentList = currentList.filter { it.key != item.key }
+                                ctrl.showToast("Recovered")
+                                scope.launch { if (currentList.isEmpty()) ctrl.closeViewer() else pagerState.scrollToPage(minOf(currentIdx, currentList.lastIndex)) }
+                            }
+                            ToolIcon(Icons.Outlined.Info, "Info", palette.textPrimary) { showInfo = true }
+                        } else {
+                            var heartScale by remember(item.key) { mutableFloatStateOf(1f) }
+                            Box(
+                                Modifier.clip(CircleShape).clickable {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    ctrl.setFav(item, !isFav); heartScale = 1.3f
+                                    scope.launch { delay(160); heartScale = 1f }
+                                }.padding(horizontal = 14.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    contentDescription = "Favorite",
+                                    tint = if (isFav) Color(0xFFFF2D55) else palette.textPrimary,
+                                    modifier = Modifier.size(24.dp).graphicsLayer { scaleX = heartScale; scaleY = heartScale }
+                                )
+                            }
+                            ToolIcon(Icons.Outlined.Info, "Info", palette.textPrimary) { showInfo = true }
+                            ToolIcon(Icons.Filled.Tune, "Edit", palette.textPrimary) {
+                                if (item.isVideo) ctrl.videoEditItem = item
+                                else ctrl.editingItem = item
+                            }
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (ctrl.viewerFromTrash) {
+                        ViewerGlassCircle(onClick = { confirmDelete = true }, size = 54.dp) {
+                            Icon(Icons.Filled.DeleteForever, contentDescription = "Delete Permanently", tint = palette.red, modifier = Modifier.size(23.dp))
+                        }
+                    } else {
+                        ViewerGlassCircle(onClick = { confirmDelete = true }, size = 54.dp) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = palette.textPrimary, modifier = Modifier.size(23.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showInfo) {
+            PhotoInfoSheet(ctrl, item, onDismiss = { showInfo = false },
+                onAlbumPicker = { showAlbumPicker = true },
+                onSlideshow = { showInfo = false; ctrl.startSlideshow(currentList, fmtDateShort(item.dateTakenMs)) })
+        }
+        if (showAlbumPicker) {
+            AlbumPickerSheet(ctrl, listOf(item)) { showAlbumPicker = false }
+        }
+        if (showShare) {
+            ShareSheet(ctrl, listOf(item),
+                onDismiss = { showShare = false },
+                onAddToAlbum = { showShare = false; showAlbumPicker = true },
+                onAddSharedAlbum = { showShare = false; showCreateShared = true })
+        }
+        if (showCreateShared) {
+            CreateAlbumDialog(onDismiss = { showCreateShared = false },
+                onCreate = { name ->
+                    showCreateShared = false
+                    ctrl.createAlbum(name, listOf(item.key)); ctrl.setAlbumShared(name, true)
+                    toast(ctx, "Added to shared album $name")
+                })
+        }
+        if (showMore) {
+            ViewerMoreSheet(ctrl, item, fromTrash = ctrl.viewerFromTrash,
+                onDismiss = { showMore = false },
+                onAlbumPicker = { showAlbumPicker = true },
+                onShare = { showMore = false; showShare = true },
+                onSlideshow = { showMore = false; ctrl.startSlideshow(currentList, fmtDateShort(item.dateTakenMs)) },
+                onDelete = { showMore = false; confirmDelete = true },
+                onHideToggle = {
+                    showMore = false
+                    if (ctrl.viewerFromTrash) return@ViewerMoreSheet
+                    val wasHidden = item.key in ctrl.hidden
+                    ctrl.setHidden(listOf(item), !wasHidden)
+                    if (!wasHidden) {
+                        val idx = currentIdx
+                        currentList = currentList.filter { it.key != item.key }
+                        ctrl.showToast("Photo hidden", "Undo") { ctrl.setHidden(listOf(item), false); ctrl.reload() }
+                        scope.launch { if (currentList.isEmpty()) ctrl.closeViewer() else pagerState.scrollToPage(minOf(idx, currentList.lastIndex)) }
+                    }
+                })
+        }
+        if (confirmDelete) {
+            GlassConfirmDialog(
+                title = if (ctrl.viewerFromTrash) "Delete Permanently?" else "Delete Photo?",
+                message = if (ctrl.viewerFromTrash) "This photo will be permanently deleted from your device. This can't be undone."
+                else "This photo will move to Recently Deleted for 30 days. You can recover it from the Recently Deleted album.",
+                confirmLabel = "Delete", destructive = true,
+                onDismiss = { confirmDelete = false },
+                onConfirm = {
+                    confirmDelete = false
+                    if (ctrl.viewerFromTrash) {
+                        ctrl.requestPermanentDelete?.invoke(listOf(item))
+                        currentList = currentList.filter { it.key != item.key }
+                        scope.launch { if (currentList.isEmpty()) ctrl.closeViewer() else pagerState.scrollToPage(minOf(currentIdx, currentList.lastIndex)) }
+                    } else {
+                        val toRestore = item
+                        removeCurrent { ctrl.restoreFromTrash(listOf(toRestore.key)); ctrl.reload() }
+                        ctrl.moveToTrash(listOf(item))
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun ZoomablePage(
+    item: MediaItem, ctrl: GalleryController, isCurrent: Boolean,
+    onToggleChrome: () -> Unit, onSwipeDismiss: (Float) -> Unit, onDismiss: () -> Unit,
+    onHorizontalSwipe: (Int) -> Unit = {},
+    heroProgress: Float = 1f, heroRect: androidx.compose.ui.geometry.Rect? = null
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val palette = LocalIosPalette.current
+    var bitmap by remember(item.key) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.key) {
+        if (!item.isVideo) bitmap = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 2048) }
+    }
+    var scale by remember(item.key) { mutableFloatStateOf(1f) }
+    var offsetX by remember(item.key) { mutableFloatStateOf(0f) }
+    var offsetY by remember(item.key) { mutableFloatStateOf(0f) }
+    var livePlaying by remember(item.key) { mutableStateOf(false) }
+    var liveEffect by remember(item.key) { mutableStateOf("Normal") }
+    var showLiveEffects by remember(item.key) { mutableStateOf(false) }
+    var pageSize by remember(item.key) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val companion = remember(item.key, ctrl.allItems) { if (item.isVideo) null else companionVideo(item, ctrl.allItems) }
+    val isLive = companion != null || item.isLiveCandidate
+    val longExpBmp by produceState<Bitmap?>(null, item.key, companion?.key, liveEffect) {
+        if (liveEffect == "Long Exposure" && companion != null) {
+            value = withContext(Dispatchers.IO) { compositeLongExposure(ctx, companion) }
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(palette.background)
+            .onSizeChanged { pageSize = it },
+        contentAlignment = Alignment.Center
+    ) {
+        if (item.isVideo) {
+            VideoPlayer(item, active = isCurrent, modifier = Modifier.fillMaxSize(), controlsBottomPadding = 140.dp)
+        } else if (livePlaying && companion != null) {
+            when (liveEffect) {
+                "Long Exposure" -> {
+                    val lb = longExpBmp
+                    if (lb != null) Image(lb.asImageBitmap(), contentDescription = "Long exposure", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    else VideoPlayer(companion, active = true, modifier = Modifier.fillMaxSize(), showControls = false)
+                }
+                "Loop" -> VideoPlayer(companion, active = true, modifier = Modifier.fillMaxSize(), showControls = false, loop = true)
+                "Bounce" -> VideoPlayer(companion, active = true, modifier = Modifier.fillMaxSize(), showControls = false, bounce = true)
+                else -> VideoPlayer(companion, active = true, modifier = Modifier.fillMaxSize(), showControls = false)
+            }
+        } else {
+            val bmp = bitmap
+            Box(
+                Modifier.fillMaxSize()
+                    .pointerInput(item.key) {
+                        // Unified gesture handling. Two-finger pinch zooms; a one-finger
+                        // horizontal drag is deliberately NOT consumed at scale 1 so the
+                        // HorizontalPager receives it and pages to the next/previous
+                        // photo. (detectTransformGestures must not be used here: it
+                        // consumes every drag past touch-slop, which blocked paging.)
+                        val touchSlop = viewConfiguration.touchSlop
+                        var isDown = false
+                        var downPos = Offset.Zero
+                        var downTimeMs = 0L
+                        var lastPos = Offset.Zero
+                        var dragMode = 0 // 0 undecided, 1 pan (zoomed), 2 vertical dismiss, 3 horizontal (pager)
+                        var wasPinching = false
+                        var pinchDist = 0f
+                        var pinchCentroid = Offset.Zero
+                        var pinchScale = 1f
+                        var pinchStartX = 0f
+                        var pinchStartY = 0f
+                        var lastTapMs = 0L
+                        var lastTapPos = Offset.Zero
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val changes = event.changes
+
+                                if (changes.size >= 2) {
+                                    val p1 = changes[0].position
+                                    val p2 = changes[1].position
+                                    val centroid = (p1 + p2) / 2f
+                                    val dist = (p1 - p2).getDistance()
+                                    if (!wasPinching) {
+                                        wasPinching = true
+                                        pinchDist = dist
+                                        pinchCentroid = centroid
+                                        pinchScale = scale
+                                        pinchStartX = offsetX
+                                        pinchStartY = offsetY
+                                    } else if (pinchDist > 0f && dist > 0f) {
+                                        val newScale = (pinchScale * dist / pinchDist).coerceIn(1f, 5f)
+                                        scale = newScale
+                                        offsetX = pinchStartX + (centroid.x - pinchCentroid.x)
+                                        offsetY = pinchStartY + (centroid.y - pinchCentroid.y)
+                                    }
+                                    changes.forEach { it.consume() }
+                                    continue
+                                }
+                                val change = changes.firstOrNull() ?: continue
+
+                                if (wasPinching) {
+                                    // one finger lifted after a pinch: re-anchor, no jump
+                                    wasPinching = false
+                                    pinchDist = 0f
+                                    if (change.pressed) {
+                                        downPos = change.position
+                                        lastPos = change.position
+                                        dragMode = if (scale > 1.05f) 1 else 0
+                                    }
+                                    continue
+                                }
+
+                                if (change.pressed && !isDown) {
+                                    isDown = true
+                                    downPos = change.position
+                                    lastPos = change.position
+                                    downTimeMs = change.uptimeMillis
+                                    dragMode = 0
+                                    val pressStart = downTimeMs
+                                    scope.launch {
+                                        delay(480)
+                                        if (isDown && downTimeMs == pressStart && dragMode == 0 && isLive && companion != null) {
+                                            livePlaying = true
+                                        }
+                                    }
+                                    // do not consume the down: the pager needs it
+                                } else if (change.pressed && isDown) {
+                                    val delta = change.position - lastPos
+                                    val total = change.position - downPos
+                                    if (dragMode == 0 && total.getDistance() > touchSlop) {
+                                        dragMode = when {
+                                            scale > 1.05f -> 1
+                                            abs(total.y) > abs(total.x) * 1.2f -> 2
+                                            else -> 3
+                                        }
+                                    }
+                                    when (dragMode) {
+                                        1 -> {
+                                            offsetX += delta.x
+                                            offsetY += delta.y
+                                            change.consume()
+                                        }
+                                        2 -> {
+                                            offsetY += delta.y
+                                            onSwipeDismiss(offsetY)
+                                            change.consume()
+                                        }
+                                        else -> {
+                                            // horizontal: leave unconsumed for the pager
+                                        }
+                                    }
+                                    lastPos = change.position
+                                } else if (!change.pressed && isDown) {
+                                    isDown = false
+                                    val wasLive = livePlaying
+                                    livePlaying = false
+                                    if (dragMode == 2) {
+                                        if (abs(offsetY) > 160f) onDismiss()
+                                        else scope.launch {
+                                            val anim = Animatable(offsetY)
+                                            anim.animateTo(0f, tween(200)) { offsetY = value }
+                                            onSwipeDismiss(0f)
+                                        }
+                                    } else if (dragMode == 0 && !wasLive) {
+                                        val now = change.uptimeMillis
+                                        if (now - lastTapMs < 350 && (change.position - lastTapPos).getDistance() < 140f) {
+                                            lastTapMs = 0L
+                                            scope.launch {
+                                                val anim = Animatable(scale)
+                                                if (scale > 1.05f) {
+                                                    anim.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) { scale = value }
+                                                    offsetX = 0f; offsetY = 0f; onSwipeDismiss(0f)
+                                                } else {
+                                                    anim.animateTo(2.6f, spring(stiffness = Spring.StiffnessMediumLow)) { scale = value }
+                                                }
+                                            }
+                                        } else {
+                                            lastTapMs = now
+                                            lastTapPos = change.position
+                                            onToggleChrome()
+                                        }
+                                    }
+                                    if (dragMode == 3) {
+                                        // horizontal page swipe: pager handles the live drag,
+                                        // this guarantees a deliberate swipe changes photo
+                                        val totalX = change.position.x - downPos.x
+                                        if (totalX < -80f) onHorizontalSwipe(1)
+                                        else if (totalX > 80f) onHorizontalSwipe(-1)
+                                    }
+                                    if (dragMode == 1 && scale <= 1.01f) {
+                                        offsetX = 0f; offsetY = 0f
+                                    }
+                                    dragMode = 0
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (bmp != null) {
+                    // hero matched-zoom: interpolate from the tapped tile rect to the fitted image rect
+                    var heroS = 1f; var heroTx = 0f; var heroTy = 0f
+                    val hr = heroRect
+                    if (hr != null && heroProgress < 1f && pageSize.width > 0 && pageSize.height > 0) {
+                        val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+                        val fw = minOf(pageSize.width.toFloat(), pageSize.height * aspect)
+                        val hs = (hr.width / fw.coerceAtLeast(1f)).coerceIn(0.05f, 1f)
+                        heroS = hs + (1f - hs) * heroProgress
+                        heroTx = (hr.center.x - pageSize.width / 2f) * (1f - heroProgress)
+                        heroTy = (hr.center.y - pageSize.height / 2f) * (1f - heroProgress)
+                    }
+                    Image(
+                        bitmap = bmp.asImageBitmap(), contentDescription = item.displayName,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = scale * heroS; scaleY = scale * heroS
+                            translationX = offsetX + heroTx; translationY = offsetY + heroTy
+                        },
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    androidx.compose.material3.CircularProgressIndicator(color = palette.blue, modifier = Modifier.size(34.dp))
+                }
+            }
+            if (isLive) {
+                Row(
+                    Modifier.align(Alignment.TopCenter).padding(top = 132.dp).clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable { showLiveEffects = !showLiveEffects }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    Text(if (livePlaying) "LIVE — playing" else "LIVE — press and hold", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                if (showLiveEffects) {
+                    Row(
+                        Modifier.align(Alignment.TopCenter).padding(top = 166.dp).clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.55f)).padding(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("Normal", "Loop", "Bounce", "Long Exposure").forEach { eff ->
+                            val sel = liveEffect == eff
+                            Box(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (sel) Color(0xFF007AFF) else Color.Transparent)
+                                    .clickable { liveEffect = eff }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text(eff, color = Color.White, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (livePlaying) {
+            Box(Modifier.fillMaxSize().clickable { livePlaying = false })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- info sheet
+
+@Composable
+fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Unit, onAlbumPicker: () -> Unit, onSlideshow: () -> Unit) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var caption by remember(item.key) { mutableStateOf(GalleryStore.caption(ctx, item.key)) }
+    val exif by produceState<PhotoRepository.ExifInfo?>(null, item.key) {
+        value = withContext(Dispatchers.IO) { PhotoRepository.exifInfo(ctx, item) }
+    }
+    var latLon by remember(item.key) { mutableStateOf(item.lat?.let { it to (item.lon ?: 0.0) }) }
+    LaunchedEffect(item.key) {
+        if (latLon == null) latLon = withContext(Dispatchers.IO) { PhotoRepository.exifLatLon(ctx, item) }
+    }
+    val isFav = ctrl.isFav(item)
+    val isHidden = item.key in ctrl.hidden
+    val lookUpLabels by produceState<List<String>>(emptyList(), item.key) {
+        value = if (item.isVideo || item.isDemo) emptyList()
+        else withContext(Dispatchers.IO) { AiVision.lookUp(ctx, item) }
+    }
+    val detectedObjects by produceState<List<AiVision.Detected>>(emptyList(), item.key) {
+        value = if (item.isVideo || item.isDemo) emptyList()
+        else withContext(Dispatchers.IO) { AiVision.detectObjects(ctx, item) }
+    }
+    val trashDaysLeft = ctrl.trash[item.key]?.let { deletedAt ->
+        (30L - (System.currentTimeMillis() - deletedAt) / 86400000L).coerceAtLeast(0L)
+    }
+
+    GlassSheet(onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Row(verticalAlignment = Alignment.Top) {
+                Box(Modifier.size(66.dp).clip(RoundedCornerShape(14.dp))) { MediaThumb(item, Modifier.fillMaxSize(), 240) }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(fmtDate(item.dateTakenMs), color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(fmtTime(item.dateTakenMs), color = palette.textSecondary, fontSize = 14.sp)
+                    val locLine = latLon?.let { ctrl.placeLabelFor(item, it.first, it.second) }
+                    if (!locLine.isNullOrBlank()) Text(locLine, color = palette.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.displayName, color = palette.textSecondary.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Caption", color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            GlassTextField(caption, { caption = it }, "Add a caption…", Modifier.fillMaxWidth(), singleLine = false)
+            if (caption != GalleryStore.caption(ctx, item.key)) {
+                Spacer(Modifier.height(8.dp))
+                LiquidGlassPillButton(onClick = {
+                    GalleryStore.setCaption(ctx, item.key, caption); toast(ctx, "Caption saved")
+                }, tintColor = palette.blue) { Text("Save Caption", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+            }
+            Spacer(Modifier.height(16.dp))
+            if (latLon != null) {
+                val (la, lo) = latLon!!
+                Box(Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated).clickable { PhotoActions.openInMaps(ctx, la, lo) }) {
+                    RealMapView(listOf(PlaceGroup("", la, lo, listOf(item))), Modifier.fillMaxSize(), interactive = false)
+                    Row(Modifier.align(Alignment.BottomStart).padding(12.dp).clip(RoundedCornerShape(50)).background(palette.surfaceElevated.copy(alpha = 0.92f)).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = palette.red, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(ctrl.placeLabelFor(item, la, lo).ifBlank { "%.4f, %.4f".format(la, lo) }, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+            Text("Details", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            DetailRow("Date", fmtDateTime(item.dateTakenMs))
+            if (item.width > 0) DetailRow("Dimensions", "${item.width} × ${item.height}")
+            if (item.sizeBytes > 0) DetailRow("File Size", fmtBytes(item.sizeBytes))
+            DetailRow("Album", item.bucket)
+            DetailRow("File Name", item.displayName)
+            if (item.isVideo) {
+                DetailRow("Duration", fmtDuration(item.durationMs))
+                exif?.videoRes?.takeIf { it.isNotBlank() }?.let { DetailRow("Resolution", it) }
+                exif?.videoFps?.takeIf { it.isNotBlank() }?.let { DetailRow("Frame Rate", "$it fps") }
+            }
+            exif?.let { e ->
+                val camera = listOf(e.make, e.model).filter { it.isNotBlank() }.joinToString(" ")
+                if (camera.isNotBlank()) DetailRow("Camera", camera)
+                if (e.lens.isNotBlank()) DetailRow("Lens", e.lens)
+                val settings = listOf(e.exposure.takeIf { it.isNotBlank() }?.let { "${it}s" }, e.fNumber, e.focal, e.iso).filterNotNull().joinToString("  •  ")
+                if (settings.isNotBlank()) DetailRow("Settings", settings)
+                if (e.software.isNotBlank()) DetailRow("Software", e.software)
+            }
+            if (latLon != null) DetailRow("Location", "%.5f, %.5f".format(latLon!!.first, latLon!!.second))
+            if (lookUpLabels.isNotEmpty()) {
+                DetailRow("Visual Look Up", lookUpLabels.joinToString(", ").replaceFirstChar { it.uppercase() })
+            }
+            if (detectedObjects.isNotEmpty()) {
+                val desc = detectedObjects.joinToString(", ") { d ->
+                    val cx = (d.left + d.right) / 2; val cy = (d.top + d.bottom) / 2
+                    val region = listOfNotNull(
+                        when { cy < 0.33f -> "top"; cy > 0.66f -> "bottom"; else -> null },
+                        when { cx < 0.33f -> "left"; cx > 0.66f -> "right"; else -> null }
+                    ).joinToString("-").ifEmpty { "center" }
+                    val name = d.label.replaceFirstChar { it.uppercase() }
+                    if (region == "center") name else "$name ($region)"
+                }
+                DetailRow("Objects", desc)
+            }
+            if (trashDaysLeft != null) DetailRow("Days Left", "$trashDaysLeft days in Recently Deleted")
+            Spacer(Modifier.height(14.dp))
+            Text("Actions", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            MenuRow(Icons.Outlined.Folder, "Add to Album") { onAlbumPicker() }
+            if (!item.isVideo) {
+                MenuRow(Icons.Filled.ContentCut, "Copy Subject") {
+                    scope.launch {
+                        val cutout = withContext(Dispatchers.IO) { AiVision.segmentSubject(ctx, item) ?: liftSubject(ctx, item) }
+                        val saved = if (cutout != null) withContext(Dispatchers.IO) { savePngCopy(ctx, cutout) } else null
+                        if (saved != null) { toast(ctx, "Subject cutout saved to Pictures"); ctrl.reload(force = true) }
+                        else toast(ctx, "Couldn't lift the subject from this photo")
+                        onDismiss()
+                    }
+                }
+            }
+            MenuRow(if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (isFav) "Remove from Favorites" else "Add to Favorites") {
+                ctrl.setFav(item, !isFav)
+            }
+            if (!ctrl.viewerFromTrash) {
+                MenuRow(if (isHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (isHidden) "Unhide Photo" else "Hide Photo") {
+                    ctrl.setHidden(listOf(item), !isHidden); onDismiss()
+                }
+                MenuRow(Icons.Filled.ContentCopy, "Duplicate Photo") {
+                    scope.launch {
+                        val uri = withContext(Dispatchers.IO) { PhotoRepository.duplicateItem(ctx, item) }
+                        if (uri != null) { toast(ctx, "Duplicate saved to Pictures"); ctrl.reload() } else toast(ctx, "Couldn't duplicate this photo")
+                        onDismiss()
+                    }
+                }
+            } else {
+                MenuRow(Icons.Filled.Restore, "Recover Photo") { ctrl.restoreFromTrash(listOf(item.key)); ctrl.reload(); onDismiss() }
+            }
+            MenuRow(Icons.Filled.Slideshow, "Play Slideshow") { onSlideshow() }
+            MenuRow(Icons.Outlined.DateRange, "Adjust Date & Time") { adjustDateTime(ctx, item, ctrl) }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+fun DetailRow(label: String, value: String) {
+    val palette = LocalIosPalette.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+        Text(label, color = palette.textSecondary, fontSize = 14.sp, modifier = Modifier.width(110.dp))
+        Text(value, color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+fun adjustDateTime(ctx: android.content.Context, item: MediaItem, ctrl: GalleryController) {
+    val cal = Calendar.getInstance().apply { timeInMillis = item.dateTakenMs }
+    val dateDlg = DatePickerDialog(ctx, { _, y, mo, d ->
+        val timeDlg = TimePickerDialog(ctx, { _, h, mi ->
+            val nc = Calendar.getInstance().apply { set(y, mo, d, h, mi, cal.get(Calendar.SECOND)); set(Calendar.MILLISECOND, 0) }
+            val ok = PhotoRepository.adjustDate(ctx, item, nc.timeInMillis)
+            if (ok) { toast(ctx, "Date adjusted"); ctrl.reload() }
+            else toast(ctx, "Couldn't adjust — this photo may be owned by another app")
+        }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false)
+        timeDlg.show()
+    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+    dateDlg.show()
+}
+
+@Composable
+fun ViewerMoreSheet(
+    ctrl: GalleryController, item: MediaItem, fromTrash: Boolean, onDismiss: () -> Unit,
+    onAlbumPicker: () -> Unit, onShare: () -> Unit, onSlideshow: () -> Unit, onDelete: () -> Unit, onHideToggle: () -> Unit
+) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isFav = ctrl.isFav(item)
+    AnchoredPopover(onDismiss, topPadding = 78.dp, endPadding = 14.dp, startPadding = 14.dp, width = 292.dp) {
+        Text(item.displayName, color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(4.dp))
+        Text("${fmtDateShort(item.dateTakenMs)} • ${item.bucket}", color = palette.textSecondary, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            MenuRow(Icons.Outlined.Share, "Share…") { onShare() }
+            MenuRow(Icons.Filled.OpenInNew, "Open With…") { PhotoActions.openWith(ctx, item) }
+            if (!item.isVideo) {
+                MenuRow(Icons.Filled.Draw, "Markup") { onDismiss(); ctrl.markupItem = item }
+                MenuRow(Icons.Filled.AutoFixHigh, "Clean Up") { onDismiss(); ctrl.cleanupItem = item }
+                MenuRow(Icons.Filled.ContentCut, "Copy Subject") {
+                    onDismiss()
+                    scope.launch {
+                        val cutout = withContext(Dispatchers.IO) { AiVision.segmentSubject(ctx, item) ?: liftSubject(ctx, item) }
+                        val saved = if (cutout != null) withContext(Dispatchers.IO) { savePngCopy(ctx, cutout) } else null
+                        if (saved != null) { toast(ctx, "Subject cutout saved to Pictures"); ctrl.reload(force = true) }
+                        else toast(ctx, "Couldn't lift the subject from this photo")
+                    }
+                }
+            }
+            MenuRow(Icons.Filled.Slideshow, "Play Slideshow") { onSlideshow() }
+            if (!fromTrash) {
+                MenuRow(if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (isFav) "Remove from Favorites" else "Add to Favorites") { ctrl.setFav(item, !isFav) }
+                MenuRow(Icons.Outlined.Folder, "Add to Album") { onAlbumPicker() }
+                MenuRow(Icons.Filled.VisibilityOff, "Hide Photo") { onHideToggle() }
+                MenuRow(Icons.Filled.ContentCopy, "Duplicate") {
+                    scope.launch {
+                        val uri = withContext(Dispatchers.IO) { PhotoRepository.duplicateItem(ctx, item) }
+                        if (uri != null) { toast(ctx, "Duplicate saved"); ctrl.reload() } else toast(ctx, "Couldn't duplicate")
+                        onDismiss()
+                    }
+                }
+                MenuRow(Icons.Filled.FileCopy, "Copy Photo") { PhotoActions.copyPhoto(ctx, item); onDismiss() }
+                MenuRow(Icons.Outlined.Print, "Print") {
+                    scope.launch {
+                        val bmp = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+                        if (bmp != null) PhotoActions.printItem(ctx, item, bmp)
+                        onDismiss()
+                    }
+                }
+                MenuRow(Icons.Outlined.Wallpaper, "Set as Wallpaper") {
+                    scope.launch {
+                        val bmp = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+                        val ok = bmp != null && PhotoActions.setWallpaper(ctx, bmp)
+                        toast(ctx, if (ok) "Wallpaper set" else "Couldn't set wallpaper"); onDismiss()
+                    }
+                }
+                MenuRow(Icons.Outlined.DateRange, "Adjust Date & Time") { onDismiss(); adjustDateTime(ctx, item, ctrl) }
+                MenuRow(Icons.Filled.DeleteOutline, "Delete Photo", destructive = true) { onDelete() }
+            } else {
+                MenuRow(Icons.Filled.Restore, "Recover") { ctrl.restoreFromTrash(listOf(item.key)); ctrl.reload(); onDismiss() }
+                MenuRow(Icons.Filled.DeleteForever, "Delete Permanently", destructive = true) { onDelete() }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- slideshow (Memories play)
+
+class PhotoPresentation(context: android.content.Context, display: Display) : Presentation(context, display) {
+    private val imageView = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setBackgroundColor(android.graphics.Color.BLACK)
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(imageView)
+    }
+    fun showBitmap(bmp: Bitmap) { imageView.setImageBitmap(bmp) }
+}
+
+@Composable
+fun SlideshowScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val items0 = ctrl.slideshowItems ?: return
+    val title = ctrl.slideshowTitle
+    var items by remember(items0) { mutableStateOf(items0) }
+    var index by remember { mutableIntStateOf(0) }
+    var playing by remember { mutableStateOf(true) }
+    var chrome by remember { mutableStateOf(true) }
+    var intervalMs by remember { mutableLongStateOf(3200L) }
+    val ken = remember(index, items) { Animatable(1f) }
+    // device music for Memories playback
+    data class Song(val title: String, val artist: String, val uri: Uri)
+    val songs by produceState<List<Song>>(emptyList()) {
+        value = withContext(Dispatchers.IO) {
+            val out = mutableListOf<Song>()
+            try {
+                ctx.contentResolver.query(
+                    android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(android.provider.MediaStore.Audio.Media._ID, android.provider.MediaStore.Audio.Media.TITLE, android.provider.MediaStore.Audio.Media.ARTIST),
+                    null, null,
+                    android.provider.MediaStore.Audio.Media.DATE_ADDED + " DESC"
+                )?.use { c ->
+                    val idI = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media._ID)
+                    val tI = c.getColumnIndex(android.provider.MediaStore.Audio.Media.TITLE)
+                    val aI = c.getColumnIndex(android.provider.MediaStore.Audio.Media.ARTIST)
+                    while (c.moveToNext() && out.size < 30) {
+                        out += Song(
+                            if (tI >= 0) c.getString(tI) ?: "Unknown" else "Unknown",
+                            if (aI >= 0) c.getString(aI) ?: "" else "",
+                            android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(idI))
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
+            out
+        }
+    }
+    var musicOn by remember { mutableStateOf(false) }
+    var songIndex by remember { mutableIntStateOf(0) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    LaunchedEffect(musicOn, songIndex, songs, playing) {
+        val p = mediaPlayer
+        if (musicOn && playing && songs.isNotEmpty()) {
+            if (p == null) {
+                try {
+                    val np = MediaPlayer()
+                    np.setDataSource(ctx, songs[songIndex % songs.size].uri)
+                    np.isLooping = true
+                    np.setOnCompletionListener {
+                        songIndex = (songIndex + 1) % songs.size
+                        np.reset()
+                        try { np.setDataSource(ctx, songs[songIndex % songs.size].uri); np.prepare(); np.start() } catch (_: Exception) {}
+                    }
+                    np.prepare(); np.start()
+                    mediaPlayer = np
+                } catch (_: Exception) { mediaPlayer = null }
+            } else if (!p.isPlaying) p.start()
+        } else {
+            try { if (p?.isPlaying == true) p.pause() } catch (_: Exception) {}
+        }
+    }
+    var showCast by remember { mutableStateOf(false) }
+    var presentation by remember { mutableStateOf<PhotoPresentation?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            try { mediaPlayer?.release() } catch (_: Exception) {}
+            try { presentation?.dismiss() } catch (_: Exception) {}
+        }
+    }
+
+    if (items.isEmpty()) { LaunchedEffect(Unit) { ctrl.stopSlideshow() }; return }
+    val item = items[index.coerceIn(0, items.lastIndex)]
+    LaunchedEffect(index, playing) {
+        ken.snapTo(1f)
+        if (playing) {
+            ken.animateTo(1.12f, tween(intervalMs.toInt()))
+            delay(250)
+            index = (index + 1) % items.size
+        }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black).clickable { chrome = !chrome }) {
+        if (item.isVideo) {
+            VideoPlayer(item, active = playing, modifier = Modifier.fillMaxSize(), controlsBottomPadding = 122.dp, onCompletion = { if (playing) index = (index + 1) % items.size })
+        } else {
+            val bmp = remember(item.key) { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(item.key) {
+                val b = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+                bmp.value = b
+                if (b != null) presentation?.showBitmap(b)
+            }
+            bmp.value?.let { b ->
+                Image(b.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = ken.value; scaleY = ken.value }, contentScale = ContentScale.Crop)
+            } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator(color = Color.White) }
+        }
+        // progress segments
+        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            items.forEachIndexed { i, _ ->
+                Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(50)).background(if (i <= index) Color.White else Color.White.copy(alpha = 0.35f)))
+            }
+        }
+        if (chrome) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 26.dp), verticalAlignment = Alignment.CenterVertically) {
+                LiquidGlassCircleButton(onClick = { ctrl.stopSlideshow() }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Stop Slideshow", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${index + 1} of ${items.size} • ${fmtDateShort(item.dateTakenMs)}", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                LiquidGlassCircleButton(onClick = { showCast = true }) {
+                    Icon(Icons.Filled.Cast, contentDescription = "Cast", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+            Row(
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp)
+                    .clip(RoundedCornerShape(34.dp)).liquidGlass(RoundedCornerShape(34.dp), palette, elevated = true, tintColor = Color(0xFF2C2C2E))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                @Composable fun SBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(6.dp)) {
+                        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(24.dp))
+                        Text(label, color = Color.White, fontSize = 10.sp)
+                    }
+                }
+                SBtn(Icons.Filled.SkipPrevious, "Previous") { index = (index - 1 + items.size) % items.size }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(CircleShape).clickable { playing = !playing }.padding(6.dp)) {
+                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(34.dp))
+                    Text(if (playing) "Pause" else "Play", color = Color.White, fontSize = 10.sp)
+                }
+                SBtn(Icons.Filled.SkipNext, "Next") { index = (index + 1) % items.size }
+                SBtn(Icons.Filled.Shuffle, "Shuffle") { items = items.shuffled() }
+                SBtn(Icons.Filled.Timer, "Speed") { intervalMs = when (intervalMs) { 3200L -> 1500L; 1500L -> 6000L; else -> 3200L } }
+                SBtn(Icons.Filled.MusicNote, if (musicOn) "Music" else "No Music") {
+                    if (songs.isEmpty()) toast(ctx, "No music found on this device")
+                    else musicOn = !musicOn
+                }
+                if (musicOn && songs.isNotEmpty()) {
+                    SBtn(Icons.Filled.SkipNext, "Next Song") {
+                        songIndex = (songIndex + 1) % songs.size
+                        try { mediaPlayer?.release() } catch (_: Exception) {}
+                        mediaPlayer = null
+                    }
+                }
+            }
+            if (musicOn && songs.isNotEmpty()) {
+                val song = songs[songIndex % songs.size]
+                Text(
+                    "♪ ${song.title}" + if (song.artist.isNotBlank()) " — ${song.artist}" else "",
+                    color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 146.dp, start = 24.dp, end = 24.dp)
+                )
+            }
+            Text("Every ${intervalMs / 1000}s", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 86.dp))
+        }
+    }
+    if (showCast) {
+        val routes: List<android.media.MediaRouter.RouteInfo> = remember {
+            try {
+                val router = ctx.getSystemService(android.media.MediaRouter::class.java)
+                if (router == null) emptyList()
+                else (0 until router.routeCount).mapNotNull { router.getRouteAt(it) }
+                    .filter { it.presentationDisplay != null }
+            } catch (_: Exception) { emptyList() }
+        }
+        GlassDialog(onDismiss = { showCast = false }) {
+            Text("Cast Slideshow", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("Photos will play full-screen on the TV or display.", color = palette.textSecondary, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            if (routes.isEmpty()) {
+                Text("No cast devices found. Make sure your TV is on the same Wi-Fi and screen mirroring/Cast is on.", color = palette.textSecondary, fontSize = 14.sp, lineHeight = 19.sp)
+            } else {
+                routes.forEach { route ->
+                    MenuRow(Icons.Filled.Cast, route.getName(ctx).toString()) {
+                        val disp = route.presentationDisplay
+                        if (disp != null) {
+                            try {
+                                presentation?.dismiss()
+                                val p = PhotoPresentation(ctx, disp)
+                                presentation = p
+                                p.show()
+                                scope.launch {
+                                    val b = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+                                    if (b != null) p.showBitmap(b)
+                                }
+                                toast(ctx, "Casting to ${route.getName(ctx)}")
+                            } catch (_: Exception) { toast(ctx, "Couldn't start casting") }
+                        } else toast(ctx, "This device can't show presentations")
+                        showCast = false
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            LiquidGlassPillButton(onClick = { showCast = false }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- editor
+
+val EditFilters = listOf("Original", "Vivid", "Dramatic", "Mono", "Noir", "Chrome", "Fade", "Instant", "Cool", "Warm")
+val CropAspects = listOf("Free", "Square", "4:5", "3:4", "16:9", "9:16", "3:2", "2:3")
+
+fun aspectRatioOf(label: String): Float = when (label) {
+    "Square" -> 1f; "4:5" -> 4f / 5f; "3:4" -> 3f / 4f; "16:9" -> 16f / 9f; "9:16" -> 9f / 16f; "3:2" -> 3f / 2f; "2:3" -> 2f / 3f
+    else -> 0f
+}
+
+fun adjustColorMatrix(brightness: Int, contrast: Int, saturation: Int): FloatArray {
+    val cm = ColorMatrix()
+    cm.setSaturation((100 + saturation) / 100f)
+    val f = (259f * (contrast * 2.55f + 255)) / (255f * (259f - contrast * 2.55f))
+    val t = (1f - f) * 127.5f + brightness * 2.55f
+    val contrastM = ColorMatrix(floatArrayOf(f, 0f, 0f, 0f, t, 0f, f, 0f, 0f, t, 0f, 0f, f, 0f, t, 0f, 0f, 0f, 1f, 0f))
+    cm.postConcat(contrastM)
+    return cm.array
+}
+
+fun filterMatrix(name: String): FloatArray = when (name) {
+    "Vivid" -> adjustColorMatrix(4, 14, 55)
+    "Dramatic" -> adjustColorMatrix(-8, 42, 18)
+    "Mono" -> adjustColorMatrix(0, 8, -100)
+    "Noir" -> adjustColorMatrix(-18, 55, -100)
+    "Chrome" -> adjustColorMatrix(10, -8, 28)
+    "Fade" -> adjustColorMatrix(24, -26, -32)
+    "Instant" -> floatArrayOf(1.1f, 0.1f, -0.05f, 0f, 12f, 0.05f, 0.95f, 0.05f, 0f, 6f, -0.05f, 0.05f, 0.9f, 0f, 4f, 0f, 0f, 0f, 1f, 0f)
+    "Cool" -> floatArrayOf(0.88f, 0f, 0f, 0f, -6f, 0f, 0.98f, 0.04f, 0f, 4f, 0.02f, 0f, 1.18f, 0f, 14f, 0f, 0f, 0f, 1f, 0f)
+    "Warm" -> floatArrayOf(1.16f, 0.03f, 0f, 0f, 12f, 0f, 1.0f, 0.02f, 0f, 2f, 0f, 0f, 0.84f, 0f, -10f, 0f, 0f, 0f, 1f, 0f)
+    else -> adjustColorMatrix(0, 0, 0)
+}
+
+fun multiplyMatrices(a: FloatArray, b: FloatArray): FloatArray {
+    // 4x5 matrices: convert to 5x5 homogeneous multiply
+    fun expand(m: FloatArray) = doubleArrayOf(
+        m[0].toDouble(), m[1].toDouble(), m[2].toDouble(), m[3].toDouble(), m[4].toDouble(),
+        m[5].toDouble(), m[6].toDouble(), m[7].toDouble(), m[8].toDouble(), m[9].toDouble(),
+        m[10].toDouble(), m[11].toDouble(), m[12].toDouble(), m[13].toDouble(), m[14].toDouble(),
+        m[15].toDouble(), m[16].toDouble(), m[17].toDouble(), m[18].toDouble(), m[19].toDouble(),
+        0.0, 0.0, 0.0, 0.0, 1.0
+    )
+    val A = expand(a); val B = expand(b); val out = FloatArray(20)
+    fun idx(r: Int, c: Int) = r * 5 + c
+    for (r in 0..3) for (c in 0..4) {
+        var s = 0.0; for (k in 0..4) s += B[idx(r, k)] * A[idx(k, c)]
+        out[r * 5 + c] = s.toFloat()
+    }
+    return out
+}
+
+fun applyEdits(src: Bitmap, rotationSteps: Int, flipH: Boolean, flipV: Boolean, straighten: Float, brightness: Int, contrast: Int, saturation: Int, filter: String, cropAspect: String): Bitmap {
+    var bmp = src
+    if (flipH || flipV || rotationSteps != 0 || straighten != 0f) {
+        val m = android.graphics.Matrix().apply {
+            if (flipH || flipV) postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f)
+            val deg = rotationSteps * 90f + straighten
+            if (deg != 0f) postRotate(deg)
+        }
+        val preW = bmp.width; val preH = bmp.height
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        bmp = if (straighten != 0f && (rotationSteps % 4 == 0 || rotationSteps % 4 == 2)) {
+            // centre-crop back to original frame after straightening
+            val cw = minOf(preW, rotated.width); val ch = minOf(preH, rotated.height)
+            val x = ((rotated.width - cw) / 2).coerceAtLeast(0); val y = ((rotated.height - ch) / 2).coerceAtLeast(0)
+            try { Bitmap.createBitmap(rotated, x, y, cw, ch) } catch (_: Exception) { rotated }
+        } else rotated
+    }
+    val needsColor = brightness != 0 || contrast != 0 || saturation != 0 || filter != "Original"
+    if (needsColor) {
+        val combined = multiplyMatrices(filterMatrix(filter), adjustColorMatrix(brightness, contrast, saturation))
+        val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(combined) }
+        canvas.drawBitmap(bmp, 0f, 0f, paint)
+        bmp = out
+    }
+    val ratio = aspectRatioOf(cropAspect)
+    if (ratio > 0f) {
+        val cur = bmp.width.toFloat() / bmp.height
+        var cw = bmp.width; var ch = bmp.height
+        if (cur > ratio) cw = (bmp.height * ratio).toInt() else ch = (bmp.width / ratio).toInt()
+        cw = cw.coerceIn(1, bmp.width); ch = ch.coerceIn(1, bmp.height)
+        val x = (bmp.width - cw) / 2; val y = (bmp.height - ch) / 2
+        if (cw != bmp.width || ch != bmp.height) bmp = Bitmap.createBitmap(bmp, x, y, cw, ch)
+    }
+    return bmp
+}
+
+@Composable
+fun EditScreen(ctrl: GalleryController, item: MediaItem) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var src by remember(item.key) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.key) { src = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) } }
+
+    var tab by remember { mutableStateOf("Adjust") }
+    var brightness by remember { mutableIntStateOf(0) }
+    var contrast by remember { mutableIntStateOf(0) }
+    var saturation by remember { mutableIntStateOf(0) }
+    var autoEnhance by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf("Original") }
+    var rotationSteps by remember { mutableIntStateOf(0) }
+    var flipH by remember { mutableStateOf(false) }
+    var flipV by remember { mutableStateOf(false) }
+    var straighten by remember { mutableFloatStateOf(0f) }
+    var cropAspect by remember { mutableStateOf("Free") }
+    var saving by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var selectedTool by remember { mutableStateOf("Exposure") }
+    var portraitLighting by remember { mutableStateOf("Natural") }
+    var portraitIntensity by remember { mutableFloatStateOf(60f) }
+    var portraitActive by remember { mutableStateOf(false) }
+    var showEditMenu by remember { mutableStateOf(false) }
+    var portraitDepth by remember { mutableFloatStateOf(0f) }
+    var faceCenter by remember { mutableStateOf(0.5f to 0.42f) }
+    var showOriginal by remember { mutableStateOf(false) }
+    LaunchedEffect(tab) {
+        if (tab == "Portrait") faceCenter = detectFaceCenter(ctx, item)
+    }
+    val portraitPreview by produceState<Bitmap?>(null, item.key, (portraitDepth * 20).toInt(), faceCenter) {
+        if (portraitDepth > 0.02f) {
+            val s = PhotoRepository.loadBitmap(ctx, item, 900)
+            value = s?.let { applyPortraitBlur(it, portraitDepth, faceCenter.first, faceCenter.second) }
+        }
+    }
+
+    val yellow = Color(0xFFFFD60A)
+    val accentText = if (palette.isDark) yellow else Color(0xFF9A7B00)
+    val modified = brightness != 0 || contrast != 0 || saturation != 0 || autoEnhance || portraitActive || filter != "Original" || rotationSteps != 0 || flipH || flipV || straighten != 0f || cropAspect != "Free"
+    val effBrightness = if (autoEnhance) brightness + 6 else brightness
+    val effContrast = if (autoEnhance) contrast + 12 else contrast
+    val effSaturation = saturation + (if (autoEnhance) 22 else 0) + (if (portraitActive) ((portraitIntensity - 50f) / 2f).toInt() else 0)
+
+    fun close() { ctrl.editingItem = null }
+    fun tryClose() { if (modified) confirmDiscard = true else close() }
+    fun resetAll() {
+        brightness = 0; contrast = 0; saturation = 0; autoEnhance = false
+        filter = "Original"; portraitActive = false; portraitLighting = "Natural"
+        rotationSteps = 0; flipH = false; flipV = false; straighten = 0f; cropAspect = "Free"
+    }
+    fun undoCurrent() {
+        when (tab) {
+            "Crop" -> straighten = 0f
+            "Styles" -> { filter = "Original"; portraitActive = false }
+            "Portrait" -> { portraitActive = false; portraitLighting = "Natural"; filter = "Original" }
+            "Tools" -> { brightness = 0; contrast = 0; saturation = 0 }
+            else -> when (selectedTool) {
+                "Exposure" -> brightness = 0
+                "Contrast" -> contrast = 0
+                "Saturation" -> saturation = 0
+                else -> autoEnhance = false
+            }
+        }
+    }
+    fun doSave() {
+        val s = src ?: return
+        saving = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val edited0 = applyEdits(s, rotationSteps, flipH, flipV, straighten, effBrightness, effContrast, effSaturation, filter, cropAspect)
+                val edited = if (portraitDepth > 0.02f) applyPortraitBlur(edited0, portraitDepth, faceCenter.first, faceCenter.second) else edited0
+                PhotoRepository.saveBitmapCopy(ctx, edited, item.baseName)
+            }
+            saving = false
+            if (result != null) {
+                toast(ctx, "Saved edited copy")
+                close()
+                ctrl.reload(force = true)
+                delay(1000)
+                val found = ctrl.allItems.firstOrNull { it.uri == result }
+                if (found != null) ctrl.openViewer(listOf(found), 0)
+            } else toast(ctx, "Couldn't save the edited photo")
+        }
+    }
+
+    @Composable fun ToolChipBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                .background(if (active) palette.textPrimary.copy(alpha = 0.14f) else palette.surfaceElevated)
+                .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
+            Text(label, color = palette.textPrimary, fontSize = 11.sp)
+        }
+    }
+
+    val currentLabel = when (tab) {
+        "Adjust" -> selectedTool
+        "Styles" -> filter
+        "Portrait" -> if (portraitActive) portraitLighting else "Portrait"
+        "Crop" -> cropAspect.replace("Free", "Original")
+        else -> "Tools"
+    }
+    val toolValue: Float = when (selectedTool) {
+        "Contrast" -> effContrast.toFloat()
+        "Saturation" -> effSaturation.toFloat()
+        "Vibrance" -> if (autoEnhance) 60f else 0f
+        else -> effBrightness.toFloat()
+    }
+    fun setToolValue(v: Float) {
+        when (selectedTool) {
+            "Contrast" -> contrast = (v - if (autoEnhance) 12 else 0).toInt().coerceIn(-60, 60)
+            "Saturation" -> saturation = (v - (if (autoEnhance) 22 else 0) - (if (portraitActive) ((portraitIntensity - 50f) / 2f).toInt() else 0)).toInt().coerceIn(-60, 60)
+            "Vibrance" -> autoEnhance = v > 30f
+            else -> brightness = (v - if (autoEnhance) 6 else 0).toInt().coerceIn(-60, 60)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(palette.background)) {
+        // Cancel ···· Done (yellow)
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Cancel", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { tryClose() }.padding(6.dp)
+            )
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.clip(RoundedCornerShape(50)).background(yellow).clickable { doSave() }
+                    .padding(horizontal = 26.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (saving) androidx.compose.material3.CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Text("Done", color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        // undo/redo · TAB NAME · auto-enhance wand · •••
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LiquidGlassCircleButton(onClick = { undoCurrent() }, size = 40.dp) {
+                Icon(Icons.Filled.Undo, contentDescription = "Undo", tint = palette.textPrimary, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            LiquidGlassCircleButton(onClick = {}, size = 40.dp) {
+                Icon(Icons.Filled.Redo, contentDescription = "Redo", tint = palette.textSecondary.copy(alpha = 0.4f), modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            Text(tab.uppercase(), color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+            Spacer(Modifier.weight(1f))
+            LiquidGlassCircleButton(onClick = { autoEnhance = !autoEnhance }, size = 40.dp, tintColor = if (autoEnhance) yellow else null) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = "Auto Enhance", tint = if (autoEnhance) Color.Black else palette.textPrimary, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            LiquidGlassCircleButton(onClick = { showEditMenu = true }, size = 40.dp) {
+                Icon(Icons.Filled.MoreHoriz, contentDescription = "More", tint = palette.textPrimary, modifier = Modifier.size(19.dp))
+            }
+        }
+
+        // preview + tool label pill
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val s = src
+            if (s == null) {
+                androidx.compose.material3.CircularProgressIndicator(color = palette.blue)
+            } else {
+                val ratio = aspectRatioOf(cropAspect)
+                val combined = multiplyMatrices(filterMatrix(filter), adjustColorMatrix(effBrightness, effContrast, effSaturation))
+                Box(
+                    Modifier.then(if (ratio > 0f) Modifier.fillMaxWidth().aspectRatio(ratio) else Modifier.fillMaxSize())
+                        .pointerInput(item.key) {
+                            detectTapGestures(onPress = {
+                                showOriginal = true
+                                tryAwaitRelease()
+                                showOriginal = false
+                            })
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = (if (portraitDepth > 0.02f) portraitPreview ?: s else s).asImageBitmap(), contentDescription = "Editing ${item.displayName}",
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            rotationZ = rotationSteps * 90f + straighten
+                            scaleX = if (flipH) -1f else 1f
+                            scaleY = if (flipV) -1f else 1f
+                        },
+                        contentScale = if (ratio > 0f) ContentScale.Crop else ContentScale.Fit,
+                        colorFilter = if (showOriginal) null else ColorFilter.colorMatrix(ComposeColorMatrix(combined))
+                    )
+                    if (cropAspect != "Free" || tab == "Crop") {
+                        Box(Modifier.fillMaxSize()) {
+                            ComposeCanvas(Modifier.fillMaxSize()) {
+                                val c = Color.White.copy(alpha = 0.4f)
+                                drawLine(c, Offset(size.width / 3, 0f), Offset(size.width / 3, size.height), 1f)
+                                drawLine(c, Offset(size.width * 2 / 3, 0f), Offset(size.width * 2 / 3, size.height), 1f)
+                                drawLine(c, Offset(0f, size.height / 3), Offset(size.width, size.height / 3), 1f)
+                                drawLine(c, Offset(0f, size.height * 2 / 3), Offset(size.width, size.height * 2 / 3), 1f)
+                            }
+                        }
+                    }
+                }
+            }
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.48f)).padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(currentLabel.uppercase(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+            }
+        }
+
+        // controls + bottom tab pill
+        Box(Modifier.fillMaxWidth().height(216.dp).background(palette.surface).padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    when (tab) {
+                        "Portrait" -> {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                                val lighting = listOf(
+                                    Triple("Natural", "Original", Icons.Filled.Person),
+                                    Triple("Studio", "Vivid", Icons.Filled.CameraAlt),
+                                    Triple("Contour", "Dramatic", Icons.Filled.Contrast),
+                                    Triple("Silhouette", "Mono", Icons.Filled.DarkMode)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
+                                    lighting.forEach { (name, preset, icon) ->
+                                        val sel = portraitLighting == name
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable {
+                                            portraitLighting = name; filter = preset; portraitActive = preset != "Original"
+                                        }.padding(6.dp)) {
+                                            Box(
+                                                Modifier.size(56.dp).clip(CircleShape).background(palette.surfaceElevated)
+                                                    .border(if (sel) 2.5.dp else 0.dp, yellow, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) { Icon(icon, contentDescription = name, tint = if (sel) accentText else palette.textSecondary, modifier = Modifier.size(24.dp)) }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(name, color = palette.textPrimary, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Depth  ƒ/${"%.1f".format(8f - portraitDepth * 6.6f)}" + if (portraitDepth > 0.02f) "  •  background blur on" else "  •  off",
+                                    color = palette.textSecondary, fontSize = 12.sp
+                                )
+                                RulerSlider(portraitDepth * 100f, 0f..100f) {
+                                    portraitDepth = it / 100f
+                                    if (it > 2f) portraitActive = true
+                                }
+                                Spacer(Modifier.height(2.dp))
+                            }
+                        }
+                        "Styles" -> {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 6.dp)) {
+                                items(EditFilters) { f ->
+                                    val sel = f == filter
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp).clip(RoundedCornerShape(14.dp)).clickable {
+                                        filter = f; if (f == "Original") portraitActive = false
+                                    }) {
+                                        Box(
+                                            Modifier.size(64.dp).clip(RoundedCornerShape(14.dp))
+                                                .border(if (sel) 3.dp else 0.dp, yellow, RoundedCornerShape(14.dp))
+                                        ) {
+                                            val s = src
+                                            if (s != null) Image(s.asImageBitmap(), contentDescription = f, modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop, colorFilter = ColorFilter.colorMatrix(ComposeColorMatrix(filterMatrix(f))))
+                                            else Box(Modifier.fillMaxSize().background(palette.surfaceElevated))
+                                        }
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(f, color = if (sel) palette.textPrimary else palette.textSecondary, fontSize = 12.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        "Crop" -> {
+                            Column {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CropAspects.forEach { label ->
+                                        val sel = cropAspect == label
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(50))
+                                                .background(if (sel) palette.textPrimary else palette.surfaceElevated)
+                                                .clickable { cropAspect = label }.padding(horizontal = 14.dp, vertical = 9.dp)
+                                        ) {
+                                            Text(label, color = if (sel) palette.background else palette.textPrimary, fontSize = 13.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    ToolChipBtn(Icons.Filled.RotateLeft, "Rotate") { rotationSteps = (rotationSteps + 3) % 4 }
+                                    ToolChipBtn(Icons.Filled.RotateRight, "Rotate") { rotationSteps = (rotationSteps + 1) % 4 }
+                                    ToolChipBtn(Icons.Filled.Flip, "Flip H", flipH) { flipH = !flipH }
+                                    ToolChipBtn(Icons.Filled.Flip, "Flip V", flipV) { flipV = !flipV }
+                                    ToolChipBtn(Icons.Filled.Refresh, "Reset") { rotationSteps = 0; flipH = false; flipV = false; straighten = 0f; cropAspect = "Free" }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                EditSliderRow("Straighten", "${"%.1f".format(straighten)}°", straighten, -20f..20f) { straighten = it }
+                            }
+                        }
+                        "Tools" -> {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    ToolChipBtn(Icons.Filled.RotateRight, "Rotate") { rotationSteps = (rotationSteps + 1) % 4 }
+                                    ToolChipBtn(Icons.Filled.Flip, "Flip", flipH) { flipH = !flipH }
+                                    ToolChipBtn(Icons.Filled.Draw, "Markup") { ctrl.editingItem = null; ctrl.markupItem = item }
+                                    ToolChipBtn(Icons.Filled.AutoFixHigh, "Clean Up") { ctrl.editingItem = null; ctrl.cleanupItem = item }
+                                    ToolChipBtn(Icons.Filled.Refresh, "Reset All") { resetAll() }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                EditSliderRow("Brightness", "$effBrightness", effBrightness.toFloat(), -60f..60f) { brightness = it.toInt() }
+                                EditSliderRow("Contrast", "$effContrast", effContrast.toFloat(), -60f..60f) { contrast = it.toInt() }
+                                EditSliderRow("Saturation", "$effSaturation", effSaturation.toFloat(), -60f..60f) { saturation = it.toInt() }
+                            }
+                        }
+                        else -> {
+                            // Adjust: tool circles + ruler slider (image 4)
+                            Column(Modifier.fillMaxWidth()) {
+                                val tools = listOf(
+                                    Triple("Exposure", Icons.Filled.WbSunny, effBrightness),
+                                    Triple("Contrast", Icons.Filled.Contrast, effContrast),
+                                    Triple("Saturation", Icons.Filled.WaterDrop, effSaturation),
+                                    Triple("Vibrance", Icons.Filled.AutoAwesome, if (autoEnhance) 60 else 0)
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    tools.forEach { (name, icon, value) ->
+                                        val sel = selectedTool == name
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { selectedTool = name }.padding(6.dp)) {
+                                            Box(
+                                                Modifier.size(58.dp).clip(CircleShape).background(palette.surfaceElevated)
+                                                    .border(if (sel) 2.5.dp else 0.dp, yellow, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Icon(icon, contentDescription = name, tint = if (sel) accentText else palette.textSecondary, modifier = Modifier.size(if (sel) 20.dp else 24.dp))
+                                                    if (sel) Text("$value", color = accentText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(name, color = palette.textSecondary, fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                RulerSlider(
+                                    value = toolValue,
+                                    range = if (selectedTool == "Vibrance") 0f..100f else -60f..60f
+                                ) { setToolValue(it) }
+                            }
+                        }
+                    }
+                }
+                // bottom tab pill: Portrait · Styles · Adjust · Crop · Tools
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
+                        .background(palette.surfaceElevated.copy(alpha = 0.95f))
+                        .border(1.dp, palette.separator.copy(alpha = 0.5f), RoundedCornerShape(28.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val tabs = listOf(
+                        Triple("Portrait", "Portrait", Icons.Outlined.Person),
+                        Triple("Styles", "Styles", Icons.Filled.Style),
+                        Triple("Adjust", "Adjust", Icons.Filled.Tune),
+                        Triple("Crop", "Crop", Icons.Outlined.Crop),
+                        Triple("Tools", "Tools", Icons.Outlined.Settings)
+                    )
+                    tabs.forEach { (id, label, icon) ->
+                        val sel = tab == id
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).clickable { tab = id }.padding(vertical = 6.dp)
+                        ) {
+                            Icon(icon, contentDescription = label, tint = if (sel) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(21.dp))
+                            Text(label, color = if (sel) palette.textPrimary else palette.textSecondary, fontSize = 10.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+            }
+        }
+    }
+    if (showEditMenu) {
+        AnchoredPopover(onDismiss = { showEditMenu = false }, topPadding = 122.dp, endPadding = 14.dp, startPadding = 14.dp, width = 270.dp) {
+            Text("Edit Options", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            MenuRow(Icons.Filled.Check, "Save a Copy") { showEditMenu = false; doSave() }
+            MenuRow(Icons.Filled.Draw, "Markup") { showEditMenu = false; ctrl.editingItem = null; ctrl.markupItem = item }
+            MenuRow(Icons.Filled.AutoFixHigh, "Clean Up") { showEditMenu = false; ctrl.editingItem = null; ctrl.cleanupItem = item }
+            MenuRow(Icons.Filled.Refresh, "Reset All Edits", destructive = true) { resetAll(); showEditMenu = false }
+            MenuRow(Icons.Filled.Undo, "Reset Current Tool") { undoCurrent(); showEditMenu = false }
+            Spacer(Modifier.height(10.dp))
+            LiquidGlassPillButton(onClick = { showEditMenu = false }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    if (confirmDiscard) {
+        GlassConfirmDialog("Discard Changes?", "Your edits haven't been saved. The original photo won't be changed.",
+            "Discard", destructive = true, onDismiss = { confirmDiscard = false },
+            onConfirm = { confirmDiscard = false; close() })
+    }
+}
+
+@Composable
+fun RulerSlider(value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    val palette = LocalIosPalette.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var lastTick by remember { mutableIntStateOf(value.roundToInt()) }
+    LaunchedEffect(value) {
+        val t = value.roundToInt()
+        if (t != lastTick) {
+            lastTick = t
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+        ComposeCanvas(Modifier.fillMaxSize()) {
+            val count = 41
+            val mid = size.height / 2f
+            for (i in 0..count) {
+                val x = size.width * i / count
+                val isMid = i == count / 2
+                val h = if (isMid) size.height * 0.75f else if (i % 5 == 0) size.height * 0.55f else size.height * 0.28f
+                drawLine(
+                    color = if (isMid) Color(0xFFFFCC00) else palette.textSecondary.copy(alpha = 0.5f),
+                    start = Offset(x, mid - h / 2), end = Offset(x, mid + h / 2),
+                    strokeWidth = if (isMid) 2.5f else 1.2f
+                )
+            }
+        }
+        Slider(
+            value = value, onValueChange = onChange, valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White, activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+fun EditSliderRow(label: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    val palette = LocalIosPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, color = palette.textPrimary.copy(alpha = 0.85f), fontSize = 14.sp, modifier = Modifier.width(96.dp))
+        Slider(value = value, onValueChange = onChange, valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = palette.blue, activeTrackColor = palette.blue, inactiveTrackColor = palette.separator),
+            modifier = Modifier.weight(1f))
+        Text(valueText, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.width(44.dp), maxLines = 1)
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Only the share cache is exposed. Never add files-path ".": that would make
+         app-private data (prefs incl. hidden keys, OCR/GPS caches) grantable. -->
+    <cache-path name="share" path="share/" />
+</paths>

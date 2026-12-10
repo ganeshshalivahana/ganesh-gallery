@@ -1,0 +1,59 @@
+feature,area,priority,original,clone,notes
+Library grid with month grouping and date scrubber,library,must,yes,yes,
+Pinch grid to resize thumbnails (2-6 across),library,must,yes,yes,iOS-style live continuous scaling while pinching; snaps to nearest column count on release
+Years/Months/All segmented view switcher,library,must,yes,yes,
+Multi-select with share/favorite/album/delete,library,must,yes,yes,Selection bar actions
+Sort newest/oldest and filter by type,library,should,yes,yes,Filter menu in tune popover
+Collections Recent Days cards with collage strips,collections,must,yes,yes,
+People and Pets with face clusters,collections,must,yes,yes,On-device FaceDetector clustering
+Memories with Type to Create card,collections,must,yes,yes,Create opens memory editor
+Trips clustered by album and date gaps,collections,should,yes,yes,
+Featured Photos curated row,collections,should,yes,yes,Scored: favorites/people/recency
+Media Types chips (Videos Portrait Selfies Panoramas Live Slo-mo),collections,must,yes,partial,Slo-mo via fps metadata; Portrait prefers GDepth/DepthMap-tagged photos with orientation-heuristic fallback
+Utilities chips (Favorites Duplicates Hidden Receipts Deleted Handwriting),collections,must,yes,partial,Receipts/Handwriting from OCR+label heuristics
+Albums horizontal cover cards + custom albums,collections,must,yes,yes,
+Section collapse/expand persisted,collections,should,yes,yes,Blue chevron circles
+Show All / Collapse All / Reorder sections,collections,should,yes,yes,Reorder via up/down in reorder mode
+Customizable Pinned collections,collections,should,yes,yes,Pin/unpin from detail menus
+Places map with clusters,collections,must,yes,yes,OpenStreetMap tiles (same job; own data source); needs location permission
+Viewer swipe pager next/previous,viewer,must,yes,yes,Unified gesture handler; explicit swipe-to-page on release
+Viewer pinch and double-tap zoom,viewer,must,yes,yes,Two-finger pinch; single-finger pan when zoomed
+Viewer filmstrip with centered selection,viewer,should,yes,yes,
+Viewer info sheet with EXIF and caption,viewer,must,yes,yes,
+Visual Look Up identification,viewer,should,yes,yes,ML Kit labels + object-detection bounding boxes described by region in Info
+Copy Subject cutout,viewer,should,yes,yes,ML Kit subject segmentation first; corner-flood cutout fallback
+Live Photo hold-to-play,viewer,should,yes,yes,Companion motion video; Loop/Bounce/Long Exposure effects (frame-average composite)
+Share sheet with included-photo toggles,sharing,must,yes,yes,Real installed share targets
+Favorite toggle synced to MediaStore,viewer,must,yes,yes,
+Hide photo and locked Hidden album,organize,must,yes,yes,Device-credential unlock
+Recently Deleted with 30-day auto purge,organize,must,yes,yes,Consent dialog where Android requires it
+Editor adjust (exposure/brilliance/contrast/saturation),editor,must,yes,yes,Ruler slider + tool circles
+Editor filters and photographic styles,editor,must,yes,yes,10 presets with live thumbnails
+Editor crop rotate flip straighten,editor,must,yes,yes,
+Editor Portrait lighting and depth blur,editor,should,yes,partial,Simulated radial depth around detected face
+Editor Markup drawing,editor,should,yes,yes,
+Editor Clean Up object removal,editor,should,yes,partial,Diffusion inpainting; not generative AI
+Hold-to-compare original in editor,editor,should,yes,yes,
+Video trim editor,editor,should,yes,partial,Remux trim plus retime speeds (0.25x slo-mo / 2x / 4x timelapse via PTS scaling); no video filters
+Collage creation,organize,should,yes,yes,4 layouts from any selection
+Duplicates finder with Merge,organize,should,yes,yes,Perceptual hash; keeps sharpest/favorite
+Burst groups with best-shot picker,organize,should,yes,yes,Laplacian sharpness scoring
+Search by keyword date place person,search,must,yes,yes,
+Search by text in photos (OCR),search,should,yes,partial,Newest 250 photos indexed on-device via ML Kit
+Semantic Ask Photos search,search,could,yes,partial,Labels+OCR+metadata; no CLIP embeddings
+Memory slideshow with music,memories,should,yes,partial,Device songs; no auto-generated movie edits
+Memory editor (add/remove photos),memories,should,yes,yes,Saved as an album
+Cast slideshow to TV,sharing,could,yes,partial,Presentation displays via MediaRouter
+Home-screen Photos widget,widgets,could,yes,yes,2x2 collage refreshing every 30 min
+Shuffle wallpaper,widgets,could,yes,yes,Settings button
+iCloud Photos sync and Shared Library,sharing,could,yes,skip,Their network and servers; not rebuildable
+Spatial Photos and Video,viewer,could,yes,skip,Requires Apple Vision Pro hardware
+Apple Maps data in Places,places,could,yes,skip,Replaced with OpenStreetMap tiles
+Real backdrop blur on tab bars and viewer chrome,viewer,should,yes,yes,Haze blur effect with glass tints over live content
+Hero matched-zoom transition from grid tile to viewer,viewer,should,yes,yes,Tile bounds captured on tap; reverse on back/close (Library Detail Search grids)
+Long-press photo preview with action pill,library,should,yes,yes,Floating preview with Share Favorite Info Delete Select actions
+Anchored glass popovers for overflow menus,viewer,should,yes,yes,Scale-from-anchor spring popovers (viewer/detail/library/editor menus)
+Large-title collapse to compact bar on scroll,library,should,yes,yes,Animated height/alpha title in Library and Collections
+Sliding tab and segment indicators,library,should,yes,yes,Animated capsule indicator for Years/Months/All and Library/Collections pill
+Press feedback and haptic micro-polish,library,could,yes,yes,Tile/card press scale; selection spring pop; scrubber tick haptics; thumbnail crossfade
+Sheet detents (medium/large snap),sharing,should,yes,yes,GlassSheet drag-snap between detents

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Photos</string>
+    <string name="widget_desc">Recent photos collage</string>
+</resources>
