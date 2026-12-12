@@ -370,6 +370,27 @@ class GalleryController(
         return done
     }
 
+    /** Erases all app-level data (prefs + vault files + caches). Library media files are untouched. */
+    fun clearAllAppData() {
+        GalleryStore.clearAllData(appCtx)
+        try { ThumbCache.clear() } catch (_: Exception) {}
+        refreshStoreState()
+        ratings = emptyMap()
+        smartAlbums = emptyList()
+        albumCoverVersion++
+        people = emptyList(); peopleState = "idle"
+        places = emptyList(); geoLabels = emptyMap(); placesLoaded = false
+        duplicateGroups = emptyList(); duplicatesState = "idle"
+        ocrMap = emptyMap(); labelMap = emptyMap(); aiIndexState = "idle"
+        personFavIds = emptySet()
+        pinnedKeys = GalleryStore.pinnedKeys(appCtx)
+        collapsedSections = GalleryStore.collapsedSections(appCtx)
+        sectionOrder = GalleryStore.sectionOrder(appCtx)
+        hiddenUnlocked = false; vaultUnlocked = false; vaultVersion++
+        onboardingSeen = false
+        reload(force = true)
+    }
+
     fun ratingOf(item: MediaItem): Pair<Int, Int> = ratings[item.key] ?: (0 to -1)
     fun setRating(item: MediaItem, stars: Int, color: Int) {
         GalleryStore.setRating(appCtx, item.key, stars, color)
@@ -1335,6 +1356,8 @@ fun SettingsScreen(ctrl: GalleryController) {
     var davProgress by remember { mutableFloatStateOf(0f) }
     var davText by remember { mutableStateOf("") }
     var davCancelled by remember { mutableStateOf(false) }
+    var showPrivacy by remember { mutableStateOf(false) }
+    var showClearData by remember { mutableStateOf(false) }
     var dailyWp by remember { mutableStateOf(GalleryStore.dailyWallpaper(ctx)) }
     var rediscoveryOn by remember { mutableStateOf(GalleryStore.rediscoveryEnabled(ctx)) }
     var iconChoice by remember { mutableStateOf(GalleryStore.appIcon(ctx)) }
@@ -1555,6 +1578,11 @@ fun SettingsScreen(ctrl: GalleryController) {
             }
         }
 
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("Privacy & Data")
+        SettingNavRow(Icons.Filled.Lock, "Privacy Policy", "How your photos stay on your device") { showPrivacy = true }
+        SettingNavRow(Icons.Filled.DeleteForever, "Clear All App Data", "Albums, ratings, vault, caches — permanently") { showClearData = true }
+
         SettingsSection("About")
         Box(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).liquidGlass(RoundedCornerShape(20.dp), palette, elevated = true).padding(16.dp)
@@ -1567,7 +1595,7 @@ fun SettingsScreen(ctrl: GalleryController) {
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text("Photos", color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text("Ganesh Gallery • Version 1.0", color = palette.textSecondary, fontSize = 13.sp)
+                        Text("Ganesh Gallery • Version 1.1", color = palette.textSecondary, fontSize = 13.sp)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1576,6 +1604,44 @@ fun SettingsScreen(ctrl: GalleryController) {
             }
         }
         Spacer(Modifier.height(40.dp))
+    }
+    if (showPrivacy) {
+        GlassDialog(onDismiss = { showPrivacy = false }) {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Text("Privacy Policy", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Ganesh Gallery (\"Photos\") — v1.1\n\n" +
+                        "• No accounts, no ads, no analytics, no tracking. There is no server operated by us.\n\n" +
+                        "• Your photos and videos stay on this device unless you explicitly share, cast, send nearby, or back them up.\n\n" +
+                        "• Face detection, OCR, image labeling, duplicates and search run on-device (ML Kit / Android frameworks). The ML Kit face model may be downloaded via Google Play services on first use; no photo data is sent for analysis.\n\n" +
+                        "• Places map tiles are fetched from OpenStreetMap over HTTPS when you view the map; like any map app, tile requests reveal the map area you are viewing to OSM.\n\n" +
+                        "• Optional WebDAV backup sends photos only to the server URL you configure. Your password is stored encrypted (AES-GCM, Android Keystore) on this device.\n\n" +
+                        "• Albums, ratings, captions, hidden/vault items and caches live only in this app's private storage. The encrypted vault uses AES-GCM with a Keystore-held key, and Android backup/extract is disabled for the app.\n\n" +
+                        "• Permissions are requested only when you use the related feature: photo access (or the system picker instead), location for Places EXIF, notifications only if you enable Weekly Rediscoveries, nearby devices only when you open Nearby Share.\n\n" +
+                        "• Deleting data: Recently Deleted purges after 30 days. Settings → Clear All App Data permanently erases the vault and all app data (your library files themselves are not touched). Uninstalling the app also removes all app data including the vault — restore vault photos to your library before uninstalling, or they will be lost.",
+                    color = palette.textSecondary, fontSize = 14.sp, lineHeight = 20.sp
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            LiquidGlassPillButton(onClick = { showPrivacy = false }, modifier = Modifier.fillMaxWidth()) {
+                Text("Close", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    if (showClearData) {
+        GlassConfirmDialog(
+            "Clear All App Data?",
+            "This permanently deletes your albums, ratings, captions, hidden list, encrypted vault (including its photos), smart albums, covers and all caches. Photos in your library itself are not deleted. This can't be undone.",
+            "Clear Everything", destructive = true,
+            onDismiss = { showClearData = false },
+            onConfirm = {
+                showClearData = false
+                ctrl.clearAllAppData()
+                toast(ctx, "All app data cleared")
+                ctrl.showSettings = false
+            }
+        )
     }
 }
 

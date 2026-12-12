@@ -30,6 +30,7 @@
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- TV slideshow mode is optional hardware: phones without touchscreens/TV
          still install, TVs pick up the leanback launcher entry. -->
     <uses-feature

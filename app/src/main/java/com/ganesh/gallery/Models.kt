@@ -372,6 +372,18 @@ object GalleryStore {
         prefs(ctx).edit().putStringSet("album_covers", s).apply()
     }
 
+    /** Wipes all app-level data: prefs (albums, ratings, hidden/trash, caches) + vault files + export/scan caches. */
+    fun clearAllData(ctx: Context) {
+        try {
+            prefs(ctx).edit().clear().commit()
+        } catch (_: Exception) {}
+        try { File(ctx.filesDir, "vault").deleteRecursively() } catch (_: Exception) {}
+        try { File(ctx.cacheDir, "exports").deleteRecursively() } catch (_: Exception) {}
+        try { File(ctx.cacheDir, "nearby").deleteRecursively() } catch (_: Exception) {}
+        try { File(ctx.cacheDir, "scan").deleteRecursively() } catch (_: Exception) {}
+        try { File(ctx.cacheDir, "share").deleteRecursively() } catch (_: Exception) {}
+    }
+
     // ---- onboarding + WebDAV backup settings (password stored Crypto-encrypted) ----
     fun onboardingSeen(ctx: Context): Boolean = prefs(ctx).getBoolean("onboarded", false)
     fun setOnboardingSeen(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("onboarded", v).apply()
