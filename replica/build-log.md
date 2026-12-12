@@ -71,3 +71,32 @@ vault move/restore round-trip, document scanner flow, Nearby transfer,
 WebDAV upload (connection-test path compiled but unexercised), widget pinning.
 Clean Up auto-detection did not mark an object during testing (fails soft to
 manual brushing; detection timeout/model warm-up suspected).
+
+## Wave 2 — WOW/Pro/Memory/Personalization (2026-12-12)
+
+Implemented: 3D Parallax (animated preview + MP4/GIF export via VideoRender +
+new GifEncoder), Color Splash, Sky Replacement, Smart Crop (subject-aware,
+drag-adjustable), Hue Shift (tap-pick + HSV range shift), Perspective/Upright
+sliders in the editor crop tab, Burst Stack averaging + burst GIF, Text &
+Translate (tap-word-to-copy OCR + ML Kit translation overlay), Smart Albums
+(rules engine: label/rating/color/type/favorites/screenshots/person), Library
+Insights dashboard, Similar-photos grouping (aHash + histogram, Keep Best),
+XMP sidecars + album ZIP export with manifest, Photo Book + Calendar PDF
+generation, batch rename ({n}/{date}/{name}), custom album covers, geotag
+suggestion (Info sheet + bulk nearest-neighbor in Cleanup; EXIF written via
+writable fd, fails soft for other apps' media), For You feed section,
+Daily Shuffle Wallpaper + weekly Rediscovery notifications (JobScheduler),
+TV slideshow mode (leanback launcher entry), Dynamic Monet appearance,
+launcher icon packs (activity-alias switching), configurable photo widget
+(per-instance source via WidgetConfigActivity) + 4x1 People widget.
+
+Note: release APK grew 52.7 MB -> 117.8 MB, mostly the bundled ML Kit
+Translate/Language-ID models (chosen so translation works on first use
+offline; thin Play-services variants would shrink it if ever needed).
+
+Device-verified this wave: Color Splash preview (subject in color, B&W
+background — excellent). Everything else compiled + lint/unit tests pass;
+sky/smart-crop/hue/parallax/text screens, smart albums, insights/similar,
+exports, and platform features were not exercised on device (phone returned
+to active owner use mid-test; automation stopped rather than fight for the
+device). TV mode needs a TV/emulator to verify.

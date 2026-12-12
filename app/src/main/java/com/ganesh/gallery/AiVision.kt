@@ -174,6 +174,80 @@ object AiVision {
     }
 
     /** ML subject cutout: returns the photo with background made transparent. */
+    data class OcrWord(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float)
+    data class OcrLine(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float, val words: List<OcrWord>)
+
+    /** OCR with element-level boxes (normalized 0..1) for tap-to-copy and translation overlay. */
+    suspend fun ocrLines(bmp: Bitmap): List<OcrLine> {
+        val image = InputImage.fromBitmap(bmp, 0)
+        val result = try {
+            withTimeoutOrNull(15_000) {
+                suspendCancellableCoroutine<com.google.mlkit.vision.text.Text> { cont ->
+                    textClient.process(image)
+                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                }
+            }
+        } catch (_: Exception) { null } ?: return emptyList()
+        return result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+            val lb = line.boundingBox ?: return@mapNotNull null
+            val words = line.elements.mapNotNull { el ->
+                val b = el.boundingBox ?: return@mapNotNull null
+                OcrWord(
+                    el.text,
+                    (b.left.toFloat() / bmp.width).coerceIn(0f, 1f),
+                    (b.top.toFloat() / bmp.height).coerceIn(0f, 1f),
+                    (b.right.toFloat() / bmp.width).coerceIn(0f, 1f),
+                    (b.bottom.toFloat() / bmp.height).coerceIn(0f, 1f)
+                )
+            }
+            OcrLine(
+                line.text,
+                (lb.left.toFloat() / bmp.width).coerceIn(0f, 1f),
+                (lb.top.toFloat() / bmp.height).coerceIn(0f, 1f),
+                (lb.right.toFloat() / bmp.width).coerceIn(0f, 1f),
+                (lb.bottom.toFloat() / bmp.height).coerceIn(0f, 1f),
+                words
+            )
+        }
+    }
+
+    suspend fun identifyLanguageCode(text: String): String? {
+        if (text.isBlank()) return null
+        val client = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
+        return try {
+            withTimeoutOrNull(10_000) {
+                suspendCancellableCoroutine { cont ->
+                    client.identifyLanguage(text)
+                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                }
+            }
+        } catch (_: Exception) { null } finally {
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun translateText(text: String, sourceCode: String, targetCode: String): String? {
+        if (text.isBlank() || sourceCode == targetCode) return text
+        val options = com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+            .setSourceLanguage(sourceCode)
+            .setTargetLanguage(targetCode)
+            .build()
+        val client = com.google.mlkit.nl.translate.Translation.getClient(options)
+        return try {
+            withTimeoutOrNull(20_000) {
+                suspendCancellableCoroutine { cont ->
+                    client.translate(text)
+                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                }
+            }
+        } catch (_: Exception) { null } finally {
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
     suspend fun segmentSubject(ctx: Context, item: MediaItem): Bitmap? {
         val bmp = PhotoRepository.loadBitmap(ctx, item, 1200) ?: return null
         return try {

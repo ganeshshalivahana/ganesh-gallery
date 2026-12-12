@@ -1,6 +1,9 @@
 package com.ganesh.gallery
 
 import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.foundation.Canvas
@@ -56,7 +59,11 @@ import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -96,6 +103,7 @@ fun SelectionActionBar(
     var showAlbumPicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showShare by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<MediaItem?>(null) }
     var previewShareItem by remember { mutableStateOf<MediaItem?>(null) }
     var previewAlbumItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -138,6 +146,7 @@ fun SelectionActionBar(
             BarAction(Icons.Filled.GridOn, "Collage", palette.textPrimary) {
                 ctrl.collageItems = selectedItems; onFinished()
             }
+            BarAction(Icons.Filled.Edit, "Rename", palette.textPrimary) { showRename = true }
             BarAction(Icons.Filled.Delete, "Delete", palette.red) { confirmDelete = true }
         }
     }
@@ -173,6 +182,9 @@ fun SelectionActionBar(
                 onFinished()
             }
         )
+    }
+    if (showRename) {
+        BatchRenameDialog(ctrl, selectedItems, onDismiss = { showRename = false }, onDone = { showRename = false; onFinished() })
     }
 }
 
@@ -268,6 +280,141 @@ fun CreateAlbumDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit, initial
                 tintColor = if (name.isBlank()) null else palette.blue) {
                 Text(if (title == "New Album") "Create" else "Save", color = if (name.isBlank()) palette.textSecondary else Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
+        }
+    }
+}
+
+@Composable
+fun BatchRenameDialog(ctrl: GalleryController, items: List<MediaItem>, onDismiss: () -> Unit, onDone: () -> Unit) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pattern by remember { mutableStateOf("IMG_{n}") }
+    var busy by remember { mutableStateOf(false) }
+    fun previewName(item: MediaItem, idx: Int, total: Int): String {
+        val width = maxOf(3, total.toString().length)
+        val base = pattern
+            .replace("{n}", (idx + 1).toString().padStart(width, '0'))
+            .replace("{date}", SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(item.dateTakenMs)))
+            .replace("{name}", item.baseName)
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (item.extension.isNotBlank()) "$base.${item.extension}" else base
+    }
+    val sorted = remember(items) { items.sortedBy { it.dateTakenMs } }
+    GlassDialog(onDismiss) {
+        Text("Rename ${items.size} item(s)", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text("Tokens: {n} number, {date} yyyyMMdd, {name} current name. Only your own photos can be renamed.", color = palette.textSecondary, fontSize = 13.sp)
+        Spacer(Modifier.height(14.dp))
+        GlassTextField(pattern, { pattern = it }, "Pattern — e.g. Trip_{date}_{n}", Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp))
+        sorted.take(3).forEachIndexed { idx, item ->
+            Text("${item.displayName}  →  ${previewName(item, idx, sorted.size)}", color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassPillButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                Text("Cancel", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            LiquidGlassPillButton(onClick = {
+                if (busy || pattern.isBlank()) return@LiquidGlassPillButton
+                busy = true
+                scope.launch {
+                    val done = withContext(Dispatchers.IO) { ctrl.batchRename(items, pattern.trim()) }
+                    busy = false
+                    toast(ctx, "Renamed $done of ${items.size} (others are owned by another app)")
+                    ctrl.reload(force = true)
+                    onDone()
+                }
+            }, modifier = Modifier.weight(1f), tintColor = if (pattern.isBlank()) null else palette.blue) {
+                if (busy) androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Text("Rename", color = if (pattern.isBlank()) palette.textSecondary else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun SmartAlbumDialog(onDismiss: () -> Unit, onCreate: (SmartAlbum) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf("") }
+    var person by remember { mutableStateOf("") }
+    var minStars by remember { mutableIntStateOf(0) }
+    var color by remember { mutableIntStateOf(-1) }
+    var kind by remember { mutableStateOf("All") }
+    var favOnly by remember { mutableStateOf(false) }
+    var screenshotsIdx by remember { mutableIntStateOf(0) }
+    val palette = LocalIosPalette.current
+    val colorNames = listOf("Red", "Yellow", "Green", "Blue", "Purple")
+    val colorVals = listOf(Color(0xFFFF3B30), Color(0xFFFFCC00), Color(0xFF34C759), Color(0xFF0A84FF), Color(0xFFBF5AF2))
+    GlassDialog(onDismiss) {
+        Text("New Smart Album", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text("Auto-updates as your library changes.", color = palette.textSecondary, fontSize = 13.sp)
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassTextField(name, { name = it }, "Album name", Modifier.fillMaxWidth())
+            GlassTextField(label, { label = it }, "Contains text / label (e.g. dog, beach)", Modifier.fillMaxWidth())
+            GlassTextField(person, { person = it }, "Person's name (optional)", Modifier.fillMaxWidth())
+            Text("Minimum rating", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (s in 0..5) {
+                    val sel = minStars == s
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).background(if (sel) palette.textPrimary else palette.surfaceElevated)
+                            .clickable { minStars = s }.padding(horizontal = 11.dp, vertical = 7.dp)
+                    ) { Text(if (s == 0) "Any" else "$s★", color = if (sel) palette.background else palette.textPrimary, fontSize = 12.sp) }
+                }
+            }
+            Text("Color label", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(50)).background(if (color == -1) palette.textPrimary else palette.surfaceElevated)
+                        .clickable { color = -1 }.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) { Text("Any", color = if (color == -1) palette.background else palette.textPrimary, fontSize = 12.sp) }
+                colorVals.forEachIndexed { idx, cv ->
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape).background(cv)
+                            .border(if (color == idx) 2.5.dp else 0.dp, palette.textPrimary, CircleShape)
+                            .clickable { color = idx }
+                    )
+                }
+                if (color in 0..4) Text(colorNames[color], color = palette.textSecondary, fontSize = 13.sp)
+            }
+            Text("Type", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            SegmentedGlass(listOf("All", "Photos", "Videos"), kind, { kind = it }, Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Favorites only", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(
+                    checked = favOnly, onCheckedChange = { favOnly = it },
+                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                        checkedThumbColor = Color.White, checkedTrackColor = palette.green,
+                        uncheckedThumbColor = Color.White, uncheckedTrackColor = palette.switchOffTrack
+                    )
+                )
+            }
+            Text("Screenshots", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            SegmentedGlass(listOf("Any", "Only", "Exclude"), listOf("Any", "Only", "Exclude")[screenshotsIdx], { screenshotsIdx = listOf("Any", "Only", "Exclude").indexOf(it) }, Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassPillButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                Text("Cancel", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            LiquidGlassPillButton(
+                onClick = {
+                    if (name.isNotBlank()) onCreate(
+                        SmartAlbum(
+                            name = name.trim(), label = label.trim(), minStars = minStars, color = color,
+                            kind = kind, favOnly = favOnly,
+                            screenshots = when (screenshotsIdx) { 1 -> 1; 2 -> -1; else -> 0 },
+                            person = person.trim()
+                        )
+                    )
+                },
+                modifier = Modifier.weight(1f), tintColor = if (name.isBlank()) null else palette.blue
+            ) { Text("Create", color = if (name.isBlank()) palette.textSecondary else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
@@ -556,6 +703,11 @@ fun LibraryScreen(ctrl: GalleryController) {
             item = item, isFav = ctrl.isFav(item),
             stars = ctrl.ratingOf(item).first, colorLabel = ctrl.ratingOf(item).second,
             onSetRating = { s, c -> ctrl.setRating(item, s, c) },
+            onSetCover = if (ctrl.detailKind.startsWith("album:")) ({
+                ctrl.setAlbumCover(ctrl.detailTitle, item.key)
+                toast(ctx, "Cover updated for ${ctrl.detailTitle}")
+                previewItem = null
+            }) else null,
             companionItem = if (!item.isVideo) companionVideo(item, ctrl.allItems) else null,
             onDismiss = { previewItem = null },
             onShare = { previewItem = null; previewAlbumItem = item; shareItem = item },
@@ -652,6 +804,259 @@ fun computeTrips(items: List<MediaItem>): List<TripGroup> {
             fmtDateShort(sorted.first().dateTakenMs)
         else "${fmtDateShort(sorted.first().dateTakenMs)} – ${fmtDateShort(sorted.last().dateTakenMs)}"
         TripGroup("${sorted.first().bucket} • $range", g)
+    }
+}
+
+private fun escXml(s: String): String =
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+fun xmpForItem(ctx: android.content.Context, ctrl: GalleryController, item: MediaItem): String {
+    val (stars, color) = ctrl.ratingOf(item)
+    val colorName = listOf("Red", "Yellow", "Green", "Blue", "Purple").getOrNull(color) ?: ""
+    val caption = escXml(GalleryStore.caption(ctx, item.key))
+    val dateStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date(item.dateTakenMs))
+    return """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><rdf:Description xmp:Rating="$stars" photoshop:Headline="$caption" dc:description="$caption" xmp:Label="$colorName" xmp:CreateDate="$dateStr"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"""
+}
+
+/** Builds <album>.zip in cache/exports: originals + per-photo .xmp sidecars + manifest.json. */
+fun buildAlbumZipFile(ctx: android.content.Context, ctrl: GalleryController, albumName: String, items: List<MediaItem>): File? {
+    return try {
+        val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+        val safe = albumName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "album" }
+        val file = File(dir, "$safe.zip")
+        val manifest = org.json.JSONArray()
+        val used = mutableSetOf<String>()
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(file))).use { zip ->
+            for (item in items) {
+                var entryName = item.displayName.replace("/", "_")
+                if (entryName in used) {
+                    val dot = entryName.lastIndexOf('.')
+                    entryName = if (dot > 0) entryName.substring(0, dot) + "_" + used.size + entryName.substring(dot) else entryName + "_" + used.size
+                }
+                used += entryName
+                val bytes: ByteArray? = if (item.isVault) Vault.decryptBytes(ctx, item.uri.lastPathSegment ?: continue)
+                    else null
+                zip.putNextEntry(ZipEntry(entryName))
+                if (bytes != null) {
+                    zip.write(bytes)
+                } else {
+                    val input = ctx.contentResolver.openInputStream(item.uri) ?: continue
+                    input.use { it.copyTo(zip) }
+                }
+                zip.closeEntry()
+                val xmpName = entryName.substringBeforeLast('.') + ".xmp"
+                zip.putNextEntry(ZipEntry(xmpName))
+                zip.write(xmpForItem(ctx, ctrl, item).toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                val (stars, color) = ctrl.ratingOf(item)
+                val obj = org.json.JSONObject()
+                obj.put("file", entryName); obj.put("xmp", xmpName)
+                obj.put("caption", GalleryStore.caption(ctx, item.key))
+                obj.put("rating", stars)
+                obj.put("colorLabel", listOf("Red", "Yellow", "Green", "Blue", "Purple").getOrNull(color) ?: "")
+                obj.put("dateTakenMs", item.dateTakenMs)
+                obj.put("width", item.width); obj.put("height", item.height)
+                obj.put("bucket", item.bucket)
+                manifest.put(obj)
+            }
+            val root = org.json.JSONObject()
+            root.put("album", albumName)
+            root.put("exportedAt", System.currentTimeMillis())
+            root.put("files", manifest)
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(root.toString(2).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        file
+    } catch (_: Exception) { null }
+}
+
+fun shareFileIntent(ctx: android.content.Context, file: File, mime: String, title: String) {
+    try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(android.content.Intent.createChooser(intent, title))
+    } catch (_: Exception) {
+        toast(ctx, "Couldn't share the file")
+    }
+}
+
+fun sharePdfUri(ctx: android.content.Context, uri: Uri) {
+    try {
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(android.content.Intent.createChooser(intent, "Share PDF"))
+    } catch (_: Exception) {
+        toast(ctx, "Couldn't share the PDF")
+    }
+}
+
+fun savePdfToDownloads(ctx: android.content.Context, file: File, displayName: String): Uri? {
+    val values = android.content.ContentValues().apply {
+        put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+        put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+        put(MediaStore.Downloads.RELATIVE_PATH, "Documents/GaneshGallery")
+        if (android.os.Build.VERSION.SDK_INT >= 29) put(MediaStore.Downloads.IS_PENDING, 1)
+    }
+    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+    var ok = false
+    try {
+        ctx.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) }; ok = true }
+    } catch (_: Exception) { ok = false }
+    if (!ok) {
+        try { ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+        return null
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        values.clear(); values.put(MediaStore.Downloads.IS_PENDING, 0)
+        ctx.contentResolver.update(uri, values, null, null)
+    }
+    return uri
+}
+
+private fun drawCoverInto(canvas: android.graphics.Canvas, src: Bitmap, dst: RectF) {
+    val targetRatio = dst.width() / dst.height().coerceAtLeast(1f)
+    val srcRatio = src.width.toFloat() / src.height.coerceAtLeast(1)
+    val srcRect = if (srcRatio > targetRatio) {
+        val sw = (src.height * targetRatio).toInt().coerceIn(1, src.width)
+        val x = (src.width - sw) / 2
+        android.graphics.Rect(x, 0, x + sw, src.height)
+    } else {
+        val sh = (src.width / targetRatio).toInt().coerceIn(1, src.height)
+        val y = (src.height - sh) / 2
+        android.graphics.Rect(0, y, src.width, y + sh)
+    }
+    canvas.drawBitmap(src, srcRect, dst, Paint().apply { isFilterBitmap = true })
+}
+
+fun generatePhotoBookPdf(ctx: android.content.Context, title: String, items: List<MediaItem>): Uri? {
+    if (items.isEmpty()) return null
+    val doc = PdfDocument()
+    val pageW = 595; val pageH = 842
+    try {
+        val photos = items.take(40)
+        // cover
+        run {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, 1).create())
+            val canvas = page.canvas
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val coverBmp = PhotoRepository.loadBitmap(ctx, photos.first(), 1200)
+            if (coverBmp != null) drawCoverInto(canvas, coverBmp, RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()))
+            val shade = Paint().apply { color = android.graphics.Color.argb(120, 0, 0, 0) }
+            canvas.drawRect(0f, pageH - 150f, pageW.toFloat(), pageH.toFloat(), shade)
+            val tp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.WHITE; textSize = 34f; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            val sp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.WHITE; textSize = 14f }
+            canvas.drawText(title.take(40), 36f, pageH - 92f, tp)
+            canvas.drawText("${photos.size} photos", 36f, pageH - 64f, sp)
+            doc.finishPage(page)
+        }
+        var pageNo = 2
+        val rest = photos.drop(1)
+        for (chunk in rest.chunked(2)) {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNo).create())
+            val canvas = page.canvas
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val margin = 36f; val gap = 24f
+            val slotH = (pageH - margin * 2 - gap - 20f) / 2f
+            chunk.forEachIndexed { i, item ->
+                val top = margin + i * (slotH + gap)
+                val bmp = PhotoRepository.loadBitmap(ctx, item, 1000)
+                if (bmp != null) drawCoverInto(canvas, bmp, RectF(margin, top, pageW - margin, top + slotH))
+                val cp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.rgb(80, 80, 80); textSize = 11f }
+                canvas.drawText(fmtDateShort(item.dateTakenMs), margin, top + slotH + 16f, cp)
+            }
+            val np = Paint().apply { isAntiAlias = true; color = android.graphics.Color.rgb(150, 150, 150); textSize = 10f; textAlign = Paint.Align.CENTER }
+            canvas.drawText("$pageNo", pageW / 2f, pageH - 12f, np)
+            doc.finishPage(page)
+            pageNo++
+        }
+        val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+        val tmp = File(dir, "photobook_" + System.currentTimeMillis() + ".pdf")
+        tmp.outputStream().use { doc.writeTo(it) }
+        val safe = title.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "photobook" }
+        return savePdfToDownloads(ctx, tmp, "$safe photobook.pdf")
+    } catch (_: Exception) {
+        return null
+    } finally {
+        try { doc.close() } catch (_: Exception) {}
+    }
+}
+
+fun generateCalendarPdf(ctx: android.content.Context, year: Int, items: List<MediaItem>): Uri? {
+    val doc = PdfDocument()
+    val pageW = 595; val pageH = 842
+    try {
+        fun monthItems(m: Int): List<MediaItem> = items.filter {
+            val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }
+            c.get(Calendar.MONTH) == m && c.get(Calendar.YEAR) == year
+        }
+        var pageNo = 1
+        // cover
+        run {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNo).create())
+            val canvas = page.canvas
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val bmp = PhotoRepository.loadBitmap(ctx, items.first(), 1200)
+            if (bmp != null) drawCoverInto(canvas, bmp, RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()))
+            val shade = Paint().apply { color = android.graphics.Color.argb(120, 0, 0, 0) }
+            canvas.drawRect(0f, pageH - 150f, pageW.toFloat(), pageH.toFloat(), shade)
+            val tp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.WHITE; textSize = 36f; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            canvas.drawText("$year Calendar", 36f, pageH - 84f, tp)
+            doc.finishPage(page)
+            pageNo++
+        }
+        val monthNames = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+        val weekday = listOf("S", "M", "T", "W", "T", "F", "S")
+        for (m in 0..11) {
+            val mItems = monthItems(m)
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNo).create())
+            val canvas = page.canvas
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val margin = 36f
+            val heroTop = margin; val heroH = 320f
+            val hero = mItems.firstOrNull()?.let { PhotoRepository.loadBitmap(ctx, it, 1000) }
+            if (hero != null) drawCoverInto(canvas, hero, RectF(margin, heroTop, pageW - margin, heroTop + heroH))
+            val tp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.rgb(30, 30, 30); textSize = 26f; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            val gridTop = heroTop + heroH + 44f
+            canvas.drawText("${monthNames[m]} $year", margin, gridTop - 14f, tp)
+            val cal = Calendar.getInstance().apply { set(Calendar.YEAR, year); set(Calendar.MONTH, m); set(Calendar.DAY_OF_MONTH, 1) }
+            val firstDow = cal.get(Calendar.DAY_OF_WEEK) - 1 // 0=Sunday
+            val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val daysWithPhotos = mItems.map { val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }; c.get(Calendar.DAY_OF_MONTH) }.toSet()
+            val cellW = (pageW - margin * 2) / 7f
+            val cellH = 34f
+            val hp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.rgb(120, 120, 120); textSize = 12f; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            weekday.forEachIndexed { i, label -> canvas.drawText(label, margin + cellW * i + cellW / 2f, gridTop + 16f, hp) }
+            val dp = Paint().apply { isAntiAlias = true; color = android.graphics.Color.rgb(40, 40, 40); textSize = 13f; textAlign = Paint.Align.CENTER }
+            var cell = 0
+            (1..daysInMonth).forEach { day ->
+                val pos = firstDow + day - 1
+                cell = pos
+                val cx = margin + (pos % 7) * cellW + cellW / 2f
+                val cy = gridTop + 34f + (pos / 7) * cellH
+                canvas.drawText("$day", cx, cy + 14f, dp)
+                if (day in daysWithPhotos) {
+                    canvas.drawCircle(cx, cy + 22f, 3.5f, Paint().apply { color = android.graphics.Color.rgb(10, 132, 255) })
+                }
+            }
+            doc.finishPage(page)
+            pageNo++
+        }
+        val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
+        val tmp = File(dir, "calendar_" + System.currentTimeMillis() + ".pdf")
+        tmp.outputStream().use { doc.writeTo(it) }
+        return savePdfToDownloads(ctx, tmp, "$year calendar.pdf")
+    } catch (_: Exception) {
+        return null
+    } finally {
+        try { doc.close() } catch (_: Exception) {}
     }
 }
 
@@ -887,6 +1292,10 @@ fun CollectionsScreen(ctrl: GalleryController) {
     val places = ctrl.places
     val favItems = remember(visible, ctrl.favVersion) { visible.filter { ctrl.isFav(it) } }
     val videoItems = remember(visible) { visible.filter { it.isVideo } }
+    val oldScreenshotItems = remember(visible) {
+        val cutoff = System.currentTimeMillis() - 30L * 86400000L
+        visible.filter { it.isScreenshot && it.dateTakenMs < cutoff }
+    }
     val onThisDayItems = remember(visible) {
         val now = Calendar.getInstance()
         visible.filter {
@@ -1021,11 +1430,15 @@ fun CollectionsScreen(ctrl: GalleryController) {
             MediaChip("Year in Review", Icons.Filled.EmojiEvents, yearItems),
             MediaChip("Receipts", Icons.Filled.Receipt, receiptItems),
             MediaChip("Recently Deleted", Icons.Filled.DeleteOutline, ctrl.trashItems(), locked = true),
-            MediaChip("Handwriting", Icons.Filled.Draw, handwritingItems)
+            MediaChip("Handwriting", Icons.Filled.Draw, handwritingItems),
+            MediaChip("Similar", Icons.Filled.CopyAll, visible),
+            MediaChip("Insights", Icons.Filled.Insights, visible)
         )
     }
     var showCreateAlbumState = remember { mutableStateOf(false) }
     var albumMenuForState = remember { mutableStateOf<CustomAlbum?>(null) }
+    var showSmartDialog by remember { mutableStateOf(false) }
+    var smartMenuForState = remember { mutableStateOf<SmartAlbum?>(null) }
     var renameAlbumFor by remember { mutableStateOf<CustomAlbum?>(null) }
     var createShared by remember { mutableStateOf(false) }
     var pinnedEditing by remember { mutableStateOf(false) }
@@ -1035,7 +1448,7 @@ fun CollectionsScreen(ctrl: GalleryController) {
     var showMenu by remember { mutableStateOf(false) }
     var reorderMode by remember { mutableStateOf(false) }
     var viewMode by remember { mutableIntStateOf(0) }
-    val albumTiles = remember(ctrl.albums, visible, favItems, videoItems, ctrl.trash, ctrl.hidden, ctrl.showHiddenAlbum, ctrl.geoLabels) {
+    val albumTiles = remember(ctrl.albums, visible, favItems, videoItems, ctrl.trash, ctrl.hidden, ctrl.showHiddenAlbum, ctrl.geoLabels, ctrl.smartAlbums, ctrl.albumCoverVersion, ctrl.ratings, ctrl.labelMap, ctrl.people, ctrl.favVersion) {
         val list = mutableListOf<AlbumTileData>()
         val trashItemsNow = ctrl.trashItems()
         val hiddenItemsNow = ctrl.hiddenItems()
@@ -1052,9 +1465,18 @@ fun CollectionsScreen(ctrl: GalleryController) {
             ctrl.openDetail("Recently Deleted", "Items are permanently deleted after 30 days", trashItemsNow, "trash")
         }
         ctrl.albums.forEach { album ->
-            val its = ctrl.albumItems(album)
+            val raw = ctrl.albumItems(album)
+            val coverKey = GalleryStore.albumCover(ctx, album.name)
+            val cov = raw.firstOrNull { it.key == coverKey }
+            val its = if (cov != null) listOf(cov) + raw.filter { it.key != cov.key } else raw
             list += AlbumTileData(album.name + if (album.shared) " • Shared" else "", its, null, onLong = { albumMenuForState.value = album }) {
                 ctrl.openDetail(album.name, "${its.size} photos" + if (album.shared) " • Shared Album" else "", its, "album:" + album.name)
+            }
+        }
+        ctrl.smartAlbums.forEach { sa ->
+            val its = ctrl.smartAlbumItems(sa)
+            list += AlbumTileData(sa.name, its, Icons.Filled.Tune, onLong = { smartMenuForState.value = sa }) {
+                ctrl.openDetail(sa.name, "Smart album • ${its.size} photos", its, "smartalbum")
             }
         }
         computeAutoAlbums(visible, ctrl).forEach { auto ->
@@ -1194,6 +1616,50 @@ fun CollectionsScreen(ctrl: GalleryController) {
             items(ctrl.sectionOrder, key = { it }) { sectionId ->
                 Column {
                     when (sectionId) {
+                        "foryou" -> {
+                            val cards = buildList {
+                                if (onThisDayItems.isNotEmpty()) {
+                                    val yrs = Calendar.getInstance().get(Calendar.YEAR) - yearOf(onThisDayItems.first().dateTakenMs)
+                                    add(MemoryCard("On This Day", "$yrs year(s) ago • ${onThisDayItems.size} photos", onThisDayItems))
+                                }
+                                featuredItems.firstOrNull()?.let { first ->
+                                    add(MemoryCard("Rediscover", fmtDateShort(first.dateTakenMs), featuredItems.take(24)))
+                                }
+                                if (oldScreenshotItems.isNotEmpty()) {
+                                    add(MemoryCard("Clean up screenshots", "${oldScreenshotItems.size} • ${fmtBytes(oldScreenshotItems.sumOf { it.sizeBytes })}", oldScreenshotItems))
+                                }
+                                ctrl.people.firstOrNull()?.let { p ->
+                                    add(MemoryCard(ctrl.personDisplayName(p), "${p.items.size} photos", p.items))
+                                }
+                                if (bestShotItems.isNotEmpty()) {
+                                    add(MemoryCard("Best Shots", "Your sharpest recent shots", bestShotItems))
+                                }
+                            }
+                            if (cards.isNotEmpty()) {
+                                SectionHeader("For You",
+                                    collapsed = isCollapsed(sectionId),
+                                    onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
+                                    reorderMode = reorderMode,
+                                    onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
+                                if (!isCollapsed(sectionId)) {
+                                    LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        itemsIndexed(cards, key = { i, it -> "$i|${it.title}" }) { _, mem ->
+                                            MemoryCardView(mem,
+                                                onOpen = {
+                                                    val person = ctrl.people.firstOrNull { ctrl.personDisplayName(it) == mem.title }
+                                                    when {
+                                                        mem.title == "Clean up screenshots" -> ctrl.openDetail("Storage Cleanup", "Suggestions to free up space", visible, "cleanup")
+                                                        mem.title == "Best Shots" -> ctrl.openDetail("Best Shots", "${mem.items.size} items", mem.items, "media:Best Shots")
+                                                        person != null -> ctrl.openDetail(mem.title, mem.subtitle, mem.items, "person")
+                                                        else -> ctrl.openDetail(mem.title, mem.subtitle, mem.items, "memory")
+                                                    }
+                                                },
+                                                onPlay = { ctrl.startSlideshow(mem.items, mem.title) })
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         "recentdays" -> {
                             SectionHeader("Recent Days",
                                 collapsed = isCollapsed(sectionId),
@@ -1389,6 +1855,8 @@ fun CollectionsScreen(ctrl: GalleryController) {
                                                             else if (ctrl.duplicateGroups.isEmpty()) toast(ctx, "No duplicates found")
                                                             else ctrl.openDetail("Duplicates", "${ctrl.duplicateGroups.size} sets • Keep the best copy", ctrl.duplicateGroups.flatten(), "duplicates")
                                                         }
+                                                        "Similar" -> ctrl.openDetail("Similar Photos", "Near-identical shots, grouped", visible, "similar")
+                                                        "Insights" -> ctrl.openDetail("Library Insights", "Your library at a glance", visible, "insights")
                                                         "Vault" -> {
                                                             val vaultNow = ctrl.vaultItems()
                                                             if (vaultNow.isEmpty()) toast(ctx, "Vault is empty — open a photo's ••• menu and choose Move to Encrypted Vault")
@@ -1426,8 +1894,13 @@ fun CollectionsScreen(ctrl: GalleryController) {
                                 collapsed = isCollapsed(sectionId),
                                 onToggleCollapse = { ctrl.toggleSectionCollapsed(sectionId) },
                                 trailing = {
-                                    LiquidGlassCircleButton(onClick = { showCreateAlbumState.value = true }, size = 34.dp) {
-                                        Icon(Icons.Filled.Add, contentDescription = "New Album", tint = palette.blue, modifier = Modifier.size(18.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        LiquidGlassCircleButton(onClick = { showSmartDialog = true }, size = 34.dp) {
+                                            Icon(Icons.Filled.Tune, contentDescription = "New Smart Album", tint = palette.blue, modifier = Modifier.size(18.dp))
+                                        }
+                                        LiquidGlassCircleButton(onClick = { showCreateAlbumState.value = true }, size = 34.dp) {
+                                            Icon(Icons.Filled.Add, contentDescription = "New Album", tint = palette.blue, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 },
                                 reorderMode = reorderMode,
@@ -1680,6 +2153,25 @@ fun CollectionsScreen(ctrl: GalleryController) {
                 albumMenuForState.value = null
                 ctrl.openDetail("Add to ${album.name}", "Select photos to add", visible, "addtoalbum:" + album.name)
             }
+            MenuRow(Icons.Filled.Image, "Change Cover…") {
+                albumMenuForState.value = null
+                ctrl.openDetail(album.name, "${ctrl.albumItems(album).size} photos", ctrl.albumItems(album), "album:" + album.name)
+                toast(ctx, "Long-press a photo and tap “Set as album cover”")
+            }
+            MenuRow(Icons.Filled.Archive, "Export Album (ZIP)") {
+                albumMenuForState.value = null
+                scanScope.launch {
+                    val f = withContext(Dispatchers.IO) { buildAlbumZipFile(ctx, ctrl, album.name, ctrl.albumItems(album)) }
+                    if (f != null) shareFileIntent(ctx, f, "application/zip", "Export Album") else toast(ctx, "Couldn't export this album")
+                }
+            }
+            MenuRow(Icons.Filled.Book, "Photo Book (PDF)") {
+                albumMenuForState.value = null
+                scanScope.launch {
+                    val uri = withContext(Dispatchers.IO) { generatePhotoBookPdf(ctx, album.name, ctrl.albumItems(album)) }
+                    if (uri != null) { toast(ctx, "Photo book saved to Documents"); sharePdfUri(ctx, uri) } else toast(ctx, "Couldn't create the photo book")
+                }
+            }
             MenuRow(Icons.Filled.Delete, "Delete Album", destructive = true) {
                 ctrl.deleteAlbum(album.name); albumMenuForState.value = null; toast(ctx, "Album deleted")
             }
@@ -1692,6 +2184,28 @@ fun CollectionsScreen(ctrl: GalleryController) {
     renameAlbumFor?.let { album ->
         CreateAlbumDialog(onDismiss = { renameAlbumFor = null }, initial = album.name, title = "Rename Album",
             onCreate = { name -> ctrl.renameAlbum(album.name, name); renameAlbumFor = null })
+    }
+    if (showSmartDialog) {
+        SmartAlbumDialog(onDismiss = { showSmartDialog = false }, onCreate = { sa ->
+            showSmartDialog = false
+            ctrl.createSmartAlbum(sa)
+            toast(ctx, "Created smart album ${sa.name}")
+        })
+    }
+    smartMenuForState.value?.let { sa ->
+        GlassSheet(onDismiss = { smartMenuForState.value = null }) {
+            Text(sa.name, color = palette.textPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text("Smart album • ${ctrl.smartAlbumItems(sa).size} photos", color = palette.textSecondary, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            MenuRow(Icons.Filled.Delete, "Delete Smart Album", destructive = true) {
+                ctrl.deleteSmartAlbum(sa.name); smartMenuForState.value = null; toast(ctx, "Smart album deleted")
+            }
+            Spacer(Modifier.height(10.dp))
+            LiquidGlassPillButton(onClick = { smartMenuForState.value = null }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
@@ -2023,6 +2537,7 @@ fun DetailScreen(ctrl: GalleryController) {
     val palette = LocalIosPalette.current
     val ctx = LocalContext.current
     val title = ctrl.detailTitle; val subtitle = ctrl.detailSubtitle; val kind = ctrl.detailKind
+    val scope = rememberCoroutineScope()
     val items = ctrl.detailItems
     var selectionMode by remember(kind, title) { mutableStateOf(false) }
     var selected by remember(kind, title) { mutableStateOf<Set<String>>(emptySet()) }
@@ -2111,6 +2626,8 @@ fun DetailScreen(ctrl: GalleryController) {
             else if (kind == "vault") VaultContent(ctrl)
             else if (kind == "cleanup") CleanupContent(ctrl)
             else if (kind == "yearreview") YearReviewContent(ctrl, items)
+            else if (kind == "insights") InsightsContent(ctrl)
+            else if (kind == "similar") SimilarGroupsContent(ctrl)
             else if (kind == "duplicates") DuplicatesContent(ctrl)
             else if (kind == "media:Bursts") BurstGroupsContent(ctrl, items)
             else MediaGrid(
@@ -2160,6 +2677,22 @@ fun DetailScreen(ctrl: GalleryController) {
                     PhotoActions.copyText(ctx, "https://ganesh.photos/shared/${albumName.lowercase().replace(' ', '-')}", "Sharing Link"); showMenu = false
                 }
                 MenuRow(Icons.Filled.Add, "Add Photos") { showMenu = false; ctrl.openDetail("Add to $albumName", "Select photos to add", ctrl.visibleItems(), "addtoalbum:$albumName") }
+                MenuRow(Icons.Filled.Archive, "Export Album (ZIP)") {
+                    showMenu = false
+                    val alb = album
+                    if (alb != null) scope.launch {
+                        val f = withContext(Dispatchers.IO) { buildAlbumZipFile(ctx, ctrl, alb.name, ctrl.albumItems(alb)) }
+                        if (f != null) shareFileIntent(ctx, f, "application/zip", "Export Album") else toast(ctx, "Couldn't export this album")
+                    }
+                }
+                MenuRow(Icons.Filled.Book, "Photo Book (PDF)") {
+                    showMenu = false
+                    val alb = album
+                    if (alb != null) scope.launch {
+                        val uri = withContext(Dispatchers.IO) { generatePhotoBookPdf(ctx, alb.name, ctrl.albumItems(alb)) }
+                        if (uri != null) { toast(ctx, "Photo book saved to Documents"); sharePdfUri(ctx, uri) } else toast(ctx, "Couldn't create the photo book")
+                    }
+                }
                 MenuRow(Icons.Filled.Delete, "Delete Album", destructive = true) { ctrl.deleteAlbum(albumName); showMenu = false; ctrl.closeDetail() }
             }
             val pinKey: String? = when {
@@ -2223,6 +2756,11 @@ fun DetailScreen(ctrl: GalleryController) {
             item = item, isFav = ctrl.isFav(item),
             stars = ctrl.ratingOf(item).first, colorLabel = ctrl.ratingOf(item).second,
             onSetRating = { s, c -> ctrl.setRating(item, s, c) },
+            onSetCover = if (ctrl.detailKind.startsWith("album:")) ({
+                ctrl.setAlbumCover(ctrl.detailTitle, item.key)
+                toast(ctx, "Cover updated for ${ctrl.detailTitle}")
+                previewItem = null
+            }) else null,
             companionItem = if (!item.isVideo) companionVideo(item, ctrl.allItems) else null,
             onDismiss = { previewItem = null },
             onShare = { previewItem = null; previewAlbumItem = item; previewShareItem = item },
@@ -2404,6 +2942,7 @@ fun CleanupContent(ctrl: GalleryController) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val visible = ctrl.visibleItems()
+    val noLocItems = remember(visible) { visible.filter { it.lat == null && !it.isVideo && !it.isDemo && !it.isVault } }
     val groups by produceState<List<CleanupGroup>>(emptyList(), visible) {
         value = withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -2430,7 +2969,7 @@ fun CleanupContent(ctrl: GalleryController) {
             out
         }
     }
-    if (groups.isEmpty()) {
+    if (groups.isEmpty() && noLocItems.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                 Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(52.dp))
@@ -2447,6 +2986,44 @@ fun CleanupContent(ctrl: GalleryController) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (noLocItems.isNotEmpty()) {
+            item {
+                var busy by remember { mutableStateOf(false) }
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated).padding(16.dp)) {
+                    Text("Missing location", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("${noLocItems.size} photo(s) have no GPS. Suggested locations come from the nearest dated geotagged photos (within 2 days).", color = palette.textSecondary, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    LiquidGlassPillButton(onClick = {
+                        if (busy) return@LiquidGlassPillButton
+                        busy = true
+                        scope.launch {
+                            val applied = withContext(Dispatchers.IO) {
+                                val geos = ctrl.allItems.filter { it.lat != null && it.lon != null }.sortedBy { it.dateTakenMs }
+                                var n = 0
+                                for (target in noLocItems) {
+                                    if (geos.isEmpty()) break
+                                    val raw = geos.binarySearchBy(target.dateTakenMs) { it.dateTakenMs }
+                                    val ins = if (raw >= 0) raw else -raw - 1
+                                    val cand = listOfNotNull(geos.getOrNull(ins - 1), geos.getOrNull(ins), geos.getOrNull(ins - 2), geos.getOrNull(ins + 1))
+                                        .filter { abs(it.dateTakenMs - target.dateTakenMs) <= 48L * 3600L * 1000L }
+                                        .minByOrNull { abs(it.dateTakenMs - target.dateTakenMs) } ?: continue
+                                    if (PhotoActions.applyGps(ctx, target, cand.lat!!, cand.lon!!)) n++
+                                }
+                                n
+                            }
+                            busy = false
+                            withContext(Dispatchers.Main) {
+                                toast(ctx, "Geotagged $applied photo(s)")
+                                ctrl.reload(force = true)
+                            }
+                        }
+                    }, tintColor = palette.blue) {
+                        if (busy) androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        else Text("Geotag by nearest neighbor", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
         items(groups, key = { it.title }) { group ->
             var busy by remember(group.title) { mutableStateOf(false) }
             Column(
@@ -2489,6 +3066,8 @@ fun CleanupContent(ctrl: GalleryController) {
 @Composable
 fun YearReviewContent(ctrl: GalleryController, items: List<MediaItem>) {
     val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("No photos this year yet", color = palette.textSecondary, fontSize = 15.sp)
@@ -2542,6 +3121,20 @@ fun YearReviewContent(ctrl: GalleryController, items: List<MediaItem>) {
                         Text("Play the year", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                LiquidGlassPillButton(onClick = {
+                    scope.launch {
+                        val uri = withContext(Dispatchers.IO) { generateCalendarPdf(ctx, year, items) }
+                        if (uri != null) { toast(ctx, "Calendar saved to Documents/GaneshGallery"); sharePdfUri(ctx, uri) }
+                        else toast(ctx, "Couldn't create the calendar")
+                    }
+                }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Make Calendar PDF", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
         item {
@@ -2590,6 +3183,228 @@ fun YearReviewContent(ctrl: GalleryController, items: List<MediaItem>) {
                     ) { MediaThumb(item, Modifier.fillMaxSize(), requestPx = 200) }
                 }
                 repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun InsightsContent(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    data class InsightsData(
+        val totalPhotos: Int, val totalVideos: Int, val totalBytes: Long,
+        val reclaimDup: Long, val shotBytes: Long, val trashBytes: Long,
+        val years: List<Pair<Int, Int>>, val buckets: List<Triple<String, Int, Long>>,
+        val cameras: List<Pair<String, Int>>
+    )
+    LaunchedEffect(Unit) { ctrl.ensureDuplicates() }
+    val data by produceState<InsightsData?>(null, ctrl.allItems, ctrl.duplicateGroups) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val all = ctrl.allItems.filter { !it.isDemo }
+                val photos = all.filter { !it.isVideo }
+                val dupGroups = if (ctrl.duplicateGroups.isNotEmpty()) ctrl.duplicateGroups
+                    else DuplicateFinder.find(ctx, photos.take(400))
+                val dupBytes = dupGroups.sumOf { g ->
+                    val best = DuplicateFinder.pickBest(ctx, g) { ctrl.isFav(it) }
+                    g.filter { it.key != best.key }.sumOf { it.sizeBytes }
+                }
+                val years = all.groupBy { yearOf(it.dateTakenMs) }.entries
+                    .sortedBy { it.key }.takeLast(8).map { it.key to it.value.size }
+                val buckets = all.groupBy { it.bucket }.entries
+                    .map { (name, lst) -> Triple(name, lst.size, lst.sumOf { it.sizeBytes }) }
+                    .sortedByDescending { it.second }.take(8)
+                val cameras = photos.take(180).mapNotNull { item ->
+                    val ex = PhotoRepository.exifInfo(ctx, item)
+                    val model = listOf(ex.make, ex.model).filter { it.isNotBlank() }.joinToString(" ").trim()
+                    if (model.isBlank()) null else model
+                }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
+                InsightsData(
+                    totalPhotos = photos.size, totalVideos = all.size - photos.size,
+                    totalBytes = all.sumOf { it.sizeBytes },
+                    reclaimDup = dupBytes,
+                    shotBytes = all.filter { it.isScreenshot }.sumOf { it.sizeBytes },
+                    trashBytes = ctrl.trashItems().sumOf { it.sizeBytes },
+                    years = years, buckets = buckets, cameras = cameras
+                )
+            } catch (_: Exception) { null }
+        }
+    }
+    val d = data
+    if (d == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                androidx.compose.material3.CircularProgressIndicator(color = palette.blue)
+                Spacer(Modifier.height(12.dp))
+                Text("Analyzing your library…", color = palette.textSecondary, fontSize = 15.sp)
+            }
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated).padding(20.dp)) {
+                Text("Library Insights", color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("${d.totalPhotos} photos • ${d.totalVideos} videos • ${fmtBytes(d.totalBytes)}", color = palette.textSecondary, fontSize = 14.sp)
+            }
+        }
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Reclaimable space", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                DetailRow("Duplicates", fmtBytes(d.reclaimDup))
+                DetailRow("Screenshots", fmtBytes(d.shotBytes))
+                DetailRow("Recently Deleted", fmtBytes(d.trashBytes))
+                DetailRow("Total", fmtBytes(d.reclaimDup + d.shotBytes + d.trashBytes))
+            }
+        }
+        if (d.years.isNotEmpty()) {
+            item {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated).padding(16.dp)) {
+                    Text("Photos by year", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(12.dp))
+                    Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+                        val maxV = (d.years.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
+                        val bw = size.width / d.years.size.coerceAtLeast(1)
+                        d.years.forEachIndexed { i, (_, count) ->
+                            val bh = (count.toFloat() / maxV) * (size.height - 16f)
+                            drawRect(
+                                color = palette.blue,
+                                topLeft = Offset(i * bw + bw * 0.15f, size.height - 14f - bh),
+                                size = androidx.compose.ui.geometry.Size(bw * 0.7f, maxOf(bh, 2f))
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        d.years.forEach { (y, _) ->
+                            Text("$y", color = palette.textSecondary, fontSize = 9.sp, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(palette.surfaceElevated).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Top albums & folders", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                d.buckets.forEach { (name, count, bytes) ->
+                    DetailRow(name, "$count • ${fmtBytes(bytes)}")
+                }
+                if (d.cameras.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Top cameras", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    d.cameras.forEach { (name, count) -> DetailRow(name, "$count") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SimilarGroupsContent(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var groups by remember { mutableStateOf<List<List<MediaItem>>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(ctrl.allItems) {
+        loading = true
+        groups = withContext(Dispatchers.IO) {
+            try {
+                val cands = ctrl.visibleItems().filter { !it.isVideo && !it.isDemo && !it.isVault }.take(400)
+                val feats = cands.mapNotNull { item ->
+                    val h = DuplicateFinder.aHash(ctx, item) ?: return@mapNotNull null
+                    val ch = VisualSimilarity.colorHist(ctx, item) ?: return@mapNotNull null
+                    Triple(item, h, ch)
+                }
+                val assigned = mutableSetOf<String>()
+                val out = mutableListOf<List<MediaItem>>()
+                for ((item, hash, hist) in feats) {
+                    if (item.key in assigned) continue
+                    val group = feats.filter { (other, oh, ohist) ->
+                        other.key == item.key ||
+                            (other.key !in assigned &&
+                                java.lang.Long.bitCount(hash xor oh) <= 12 &&
+                                VisualSimilarity.intersection(hist, ohist) >= 0.82f)
+                    }
+                    if (group.size >= 2) {
+                        group.forEach { assigned += it.first.key }
+                        out += group.map { it.first }.take(12)
+                    }
+                }
+                out.sortedByDescending { it.size }.take(12)
+            } catch (_: Exception) { emptyList() }
+        }
+        loading = false
+    }
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                androidx.compose.material3.CircularProgressIndicator(color = palette.blue)
+                Spacer(Modifier.height(12.dp))
+                Text("Grouping similar photos…", color = palette.textSecondary, fontSize = 15.sp)
+            }
+        }
+        return
+    }
+    if (groups.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                Icon(Icons.Filled.CopyAll, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(52.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("No similar groups found", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Near-identical shots (same scene, slightly different) will appear here.", color = palette.textSecondary, fontSize = 14.sp)
+            }
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(groups, key = { group -> group.firstOrNull()?.key ?: "sim_${group.hashCode()}" }) { group ->
+            var merging by remember(group) { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated).padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${group.size} similar", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(fmtDateTimeShort(group.first().dateTakenMs), color = palette.textSecondary, fontSize = 12.sp)
+                    }
+                    LiquidGlassPillButton(onClick = {
+                        if (merging) return@LiquidGlassPillButton
+                        merging = true
+                        scope.launch {
+                            val best = withContext(Dispatchers.IO) { DuplicateFinder.pickBest(ctx, group) { ctrl.isFav(it) } }
+                            val others = group.filter { it.key != best.key }
+                            withContext(Dispatchers.Main) {
+                                ctrl.moveToTrash(others)
+                                groups = groups.filter { it != group }
+                                toast(ctx, "Kept the best copy — others moved to Recently Deleted")
+                            }
+                        }
+                    }, tintColor = palette.blue, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+                        if (merging) androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        else Text("Keep Best", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                group.chunked(3).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth()) {
+                        rowItems.forEach { item ->
+                            Box(
+                                Modifier.weight(1f).aspectRatio(1f).padding(2.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable { ctrl.openViewer(group, group.indexOfFirst { it.key == item.key }.coerceAtLeast(0)) }
+                            ) { MediaThumb(item, Modifier.fillMaxSize(), requestPx = 280) }
+                        }
+                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
             }
         }
     }
@@ -2690,6 +3505,8 @@ fun BurstGroupsContent(ctrl: GalleryController, items: List<MediaItem>) {
     ) {
         items(groups, key = { it.first().key }) { group ->
             var picking by remember(group) { mutableStateOf(false) }
+            var stacking by remember(group) { mutableStateOf(false) }
+            var gifBusy by remember(group) { mutableStateOf(false) }
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(palette.surfaceElevated).padding(12.dp)
             ) {
@@ -2716,6 +3533,37 @@ fun BurstGroupsContent(ctrl: GalleryController, items: List<MediaItem>) {
                             Spacer(Modifier.width(5.dp))
                             Text(if (picking) "Picking…" else "Best Shot", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    LiquidGlassPillButton(onClick = {
+                        if (stacking) return@LiquidGlassPillButton
+                        stacking = true
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                val frames = group.take(12).mapNotNull { PhotoRepository.loadBitmap(ctx, it, 1200) }
+                                val avg = averageBitmaps(frames)
+                                if (avg != null) PhotoRepository.saveBitmapCopy(ctx, avg, group.first().baseName + "_stacked") else null
+                            }
+                            stacking = false
+                            saveEditedCopyAndOpen(ctx, ctrl, saved) { }
+                        }
+                    }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                        Text(if (stacking) "Stacking…" else "Stack", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    LiquidGlassPillButton(onClick = {
+                        if (gifBusy) return@LiquidGlassPillButton
+                        gifBusy = true
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                val frames = group.take(12).mapNotNull { PhotoRepository.loadBitmap(ctx, it, 640) }
+                                if (frames.size >= 2) GifEncoder.saveGif(ctx.applicationContext, frames, 6, group.first().baseName + "_burst") else null
+                            }
+                            gifBusy = false
+                            saveEditedCopyAndOpen(ctx, ctrl, saved) { }
+                        }
+                    }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                        Text(if (gifBusy) "GIF…" else "GIF", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -2933,6 +3781,11 @@ fun SearchScreen(ctrl: GalleryController) {
             item = item, isFav = ctrl.isFav(item),
             stars = ctrl.ratingOf(item).first, colorLabel = ctrl.ratingOf(item).second,
             onSetRating = { s, c -> ctrl.setRating(item, s, c) },
+            onSetCover = if (ctrl.detailKind.startsWith("album:")) ({
+                ctrl.setAlbumCover(ctrl.detailTitle, item.key)
+                toast(ctx, "Cover updated for ${ctrl.detailTitle}")
+                previewItem = null
+            }) else null,
             companionItem = if (!item.isVideo) companionVideo(item, ctrl.allItems) else null,
             onDismiss = { previewItem = null },
             onShare = { previewItem = null; previewAlbumItem = item; previewShareItem = item },

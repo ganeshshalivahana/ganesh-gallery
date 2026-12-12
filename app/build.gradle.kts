@@ -65,6 +65,9 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
     // Nearby Connections: real phone-to-phone album/photo sharing without a server
     implementation("com.google.android.gms:play-services-nearby:19.0.0")
+    // ML Kit on-device translation (Translate Photo Text) + source-language ID
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.4")
     // Real backdrop blur for Liquid Glass bars/sheets
     implementation("dev.chrisbanes.haze:haze-android:1.5.3")
     testImplementation(libs.junit)

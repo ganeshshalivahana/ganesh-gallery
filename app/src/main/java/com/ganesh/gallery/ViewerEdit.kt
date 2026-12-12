@@ -924,6 +924,44 @@ fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Un
                 if (e.software.isNotBlank()) DetailRow("Software", e.software)
             }
             if (latLon != null) DetailRow("Location", "%.5f, %.5f".format(latLon!!.first, latLon!!.second))
+            if (latLon == null && !item.isVideo && !item.isVault && !item.isDemo) {
+                val suggestion by produceState<Pair<Double, Double>?>(null, item.key, ctrl.allItems) {
+                    value = withContext(Dispatchers.IO) {
+                        val geos = ctrl.allItems.filter { it.lat != null && it.lon != null }.sortedBy { it.dateTakenMs }
+                        if (geos.isEmpty()) null else {
+                            val raw = geos.binarySearchBy(item.dateTakenMs) { it.dateTakenMs }
+                            val ins = if (raw >= 0) raw else -raw - 1
+                            listOfNotNull(geos.getOrNull(ins - 1), geos.getOrNull(ins), geos.getOrNull(ins - 2), geos.getOrNull(ins + 1))
+                                .filter { abs(it.dateTakenMs - item.dateTakenMs) <= 48L * 3600L * 1000L }
+                                .minByOrNull { abs(it.dateTakenMs - item.dateTakenMs) }
+                                ?.let { it.lat!! to it.lon!! }
+                        }
+                    }
+                }
+                val sg = suggestion
+                if (sg != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Suggested location", color = palette.textSecondary, fontSize = 14.sp, modifier = Modifier.width(110.dp))
+                        Text(
+                            ctrl.placeLabelFor(item, sg.first, sg.second).ifBlank { "%.4f, %.4f".format(sg.first, sg.second) },
+                            color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "Apply", color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(CircleShape).clickable {
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) { PhotoActions.applyGps(ctx, item, sg.first, sg.second) }
+                                    if (ok) { latLon = sg; toast(ctx, "Location applied") }
+                                    else toast(ctx, "Couldn't write location (owned by another app)")
+                                }
+                            }.padding(6.dp)
+                        )
+                    }
+                }
+            }
             if (lookUpLabels.isNotEmpty()) {
                 DetailRow("Visual Look Up", lookUpLabels.joinToString(", ").replaceFirstChar { it.uppercase() })
             }
@@ -1104,6 +1142,12 @@ fun ViewerMoreSheet(
             if (!item.isVideo) {
                 MenuRow(Icons.Filled.Draw, "Markup") { onDismiss(); ctrl.markupItem = item }
                 MenuRow(Icons.Filled.AutoFixHigh, "Clean Up") { onDismiss(); ctrl.cleanupItem = item }
+                MenuRow(Icons.Filled.InvertColors, "Color Splash") { onDismiss(); ctrl.splashItem = item }
+                MenuRow(Icons.Filled.Cloud, "Replace Sky") { onDismiss(); ctrl.skyItem = item }
+                MenuRow(Icons.Filled.Palette, "Hue Shift") { onDismiss(); ctrl.hueItem = item }
+                MenuRow(Icons.Filled.Crop, "Smart Crop") { onDismiss(); ctrl.smartCropItem = item }
+                MenuRow(Icons.Filled.Layers, "3D Parallax") { onDismiss(); ctrl.parallaxItem = item }
+                MenuRow(Icons.Filled.Translate, "Text & Translate") { onDismiss(); ctrl.textItem = item }
                 MenuRow(Icons.Filled.ContentCut, "Copy Subject") {
                     onDismiss()
                     scope.launch {
@@ -1659,7 +1703,8 @@ fun makeNoiseBitmap(size: Int): Bitmap {
 fun applyEdits(
     src: Bitmap, rotationSteps: Int, flipH: Boolean, flipV: Boolean, straighten: Float,
     brightness: Int, contrast: Int, saturation: Int, filter: String, cropAspect: String,
-    filterAmount: Float = 1f, grain: Float = 0f, vignette: Float = 0f
+    filterAmount: Float = 1f, grain: Float = 0f, vignette: Float = 0f,
+    uprightH: Float = 0f, uprightV: Float = 0f
 ): Bitmap {
     var bmp = src
     if (flipH || flipV || rotationSteps != 0 || straighten != 0f) {
@@ -1676,6 +1721,28 @@ fun applyEdits(
             val x = ((rotated.width - cw) / 2).coerceAtLeast(0); val y = ((rotated.height - ch) / 2).coerceAtLeast(0)
             try { Bitmap.createBitmap(rotated, x, y, cw, ch) } catch (_: Exception) { rotated }
         } else rotated
+    }
+    if (uprightH != 0f || uprightV != 0f) {
+        val w = bmp.width; val h = bmp.height
+        val insetTop = uprightV * 0.20f * w
+        val insetBottom = -insetTop * 0.6f
+        val shiftTopX = uprightH * 0.20f * w
+        val shiftBotX = -uprightH * 0.10f * w
+        val srcPts = floatArrayOf(0f, 0f, w.toFloat(), 0f, 0f, h.toFloat(), w.toFloat(), h.toFloat())
+        val dstPts = floatArrayOf(
+            insetTop + shiftTopX, 0f,
+            w - insetTop + shiftTopX, 0f,
+            insetBottom + shiftBotX, h.toFloat(),
+            w - insetBottom + shiftBotX, h.toFloat()
+        )
+        val m2 = android.graphics.Matrix()
+        m2.setPolyToPoly(srcPts, 0, dstPts, 0, 4)
+        val warped = Bitmap.createBitmap(bmp, 0, 0, w, h, m2, true)
+        bmp = if (warped.width == w && warped.height == h) warped else {
+            val cw = minOf(w, warped.width); val ch = minOf(h, warped.height)
+            val x = ((warped.width - cw) / 2).coerceAtLeast(0); val y = ((warped.height - ch) / 2).coerceAtLeast(0)
+            try { Bitmap.createBitmap(warped, x, y, cw, ch) } catch (_: Exception) { warped }
+        }
     }
     val needsColor = brightness != 0 || contrast != 0 || saturation != 0 || (filter != "Original" && filterAmount > 0.001f)
     if (needsColor) {
@@ -1722,6 +1789,8 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
     var flipV by remember { mutableStateOf(false) }
     var straighten by remember { mutableFloatStateOf(0f) }
     var cropAspect by remember { mutableStateOf("Free") }
+    var uprightH by remember { mutableFloatStateOf(0f) }
+    var uprightV by remember { mutableFloatStateOf(0f) }
     var saving by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var selectedTool by remember { mutableStateOf("Exposure") }
@@ -1742,6 +1811,17 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
             value = s?.let {
                 if (fg != null) applyPortraitBlurV2(it, fg, portraitDepth)
                 else applyPortraitBlur(it, portraitDepth, faceCenter.first, faceCenter.second)
+            }
+        }
+    }
+    // Upright preview: perspective warp baked into the bitmap (Compose can't poly-warp).
+    val uprightPreview by produceState<Bitmap?>(null, item.key, (uprightH * 50).roundToInt(), (uprightV * 50).roundToInt()) {
+        if (uprightH != 0f || uprightV != 0f) {
+            val s1600 = PhotoRepository.loadBitmap(ctx, item, 1600)
+            if (s1600 != null) {
+                value = withContext(Dispatchers.IO) {
+                    applyEdits(s1600, 0, false, false, 0f, 0, 0, 0, "Original", "Free", uprightH = uprightH, uprightV = uprightV)
+                }
             }
         }
     }
@@ -1773,7 +1853,7 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
 
     val yellow = Color(0xFFFFD60A)
     val accentText = if (palette.isDark) yellow else Color(0xFF9A7B00)
-    val modified = brightness != 0 || contrast != 0 || saturation != 0 || autoEnhance || portraitActive || filter != "Original" || filterAmount < 0.999f || grainAmount > 0.001f || vignetteAmount > 0.001f || selectiveRegion != "Off" || rotationSteps != 0 || flipH || flipV || straighten != 0f || cropAspect != "Free"
+    val modified = brightness != 0 || contrast != 0 || saturation != 0 || autoEnhance || portraitActive || filter != "Original" || filterAmount < 0.999f || grainAmount > 0.001f || vignetteAmount > 0.001f || selectiveRegion != "Off" || rotationSteps != 0 || flipH || flipV || straighten != 0f || cropAspect != "Free" || uprightH != 0f || uprightV != 0f
     val effBrightness = if (autoEnhance) brightness + 6 else brightness
     val effContrast = if (autoEnhance) contrast + 12 else contrast
     val effSaturation = saturation + (if (autoEnhance) 22 else 0) + (if (portraitActive) ((portraitIntensity - 50f) / 2f).toInt() else 0)
@@ -1788,11 +1868,11 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
         brightness = 0; contrast = 0; saturation = 0; autoEnhance = false
         filter = "Original"; filterAmount = 1f; grainAmount = 0f; vignetteAmount = 0f; selectiveRegion = "Off"
         portraitActive = false; portraitLighting = "Natural"
-        rotationSteps = 0; flipH = false; flipV = false; straighten = 0f; cropAspect = "Free"
+        rotationSteps = 0; flipH = false; flipV = false; straighten = 0f; cropAspect = "Free"; uprightH = 0f; uprightV = 0f
     }
     fun undoCurrent() {
         when (tab) {
-            "Crop" -> straighten = 0f
+            "Crop" -> { straighten = 0f; uprightH = 0f; uprightV = 0f }
             "Styles" -> { filter = "Original"; filterAmount = 1f; grainAmount = 0f; vignetteAmount = 0f; portraitActive = false }
             "Portrait" -> { portraitActive = false; portraitLighting = "Natural"; filter = "Original" }
             "Tools" -> { brightness = 0; contrast = 0; saturation = 0; selectiveRegion = "Off" }
@@ -1817,7 +1897,7 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                 var edited = applyEdits(
                     full, rotationSteps, flipH, flipV, straighten,
                     if (selective) 0 else effBrightness, if (selective) 0 else effContrast, if (selective) 0 else effSaturation,
-                    filter, cropAspect, filterAmount, grainAmount, vignetteAmount
+                    filter, cropAspect, filterAmount, grainAmount, vignetteAmount, uprightH, uprightV
                 )
                 if (selective && (effBrightness != 0 || effContrast != 0 || effSaturation != 0)) {
                     val mask = when (selectiveRegion) {
@@ -1938,6 +2018,7 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                 )
                 val previewBmp = if (showOriginal) s
                     else if (selectiveActive) selectivePreview ?: s
+                    else if (uprightH != 0f || uprightV != 0f) uprightPreview ?: s
                     else if (portraitDepth > 0.02f) portraitPreview ?: s
                     else s
                 val noiseBmp = remember(item.key) { makeNoiseBitmap(256) }
@@ -2069,7 +2150,7 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                           }
                         }
                         "Crop" -> {
-                            Column {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     CropAspects.forEach { label ->
                                         val sel = cropAspect == label
@@ -2092,6 +2173,8 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                                 }
                                 Spacer(Modifier.height(12.dp))
                                 EditSliderRow("Straighten", "${"%.1f".format(straighten)}°", straighten, -20f..20f) { straighten = it }
+                                EditSliderRow("Perspective H", "${"%.2f".format(uprightH)}", uprightH, -0.9f..0.9f) { uprightH = it }
+                                EditSliderRow("Perspective V", "${"%.2f".format(uprightV)}", uprightV, -0.9f..0.9f) { uprightV = it }
                             }
                         }
                         "Tools" -> {
@@ -2102,6 +2185,9 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                                     ToolChipBtn(Icons.Filled.Draw, "Markup") { ctrl.editingItem = null; ctrl.markupItem = item }
                                     ToolChipBtn(Icons.Filled.AutoFixHigh, "Clean Up") { ctrl.editingItem = null; ctrl.cleanupItem = item }
                                     ToolChipBtn(Icons.Filled.Refresh, "Reset All") { resetAll() }
+                                    ToolChipBtn(Icons.Filled.InvertColors, "Splash") { ctrl.editingItem = null; ctrl.splashItem = item }
+                                    ToolChipBtn(Icons.Filled.Cloud, "Sky") { ctrl.editingItem = null; ctrl.skyItem = item }
+                                    ToolChipBtn(Icons.Filled.Palette, "Hue") { ctrl.editingItem = null; ctrl.hueItem = item }
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Text(

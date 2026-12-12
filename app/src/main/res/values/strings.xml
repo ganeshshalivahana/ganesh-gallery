@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Photos</string>
     <string name="widget_desc">Recent photos collage</string>
+    <string name="widget_people_desc">People strip</string>
 </resources>

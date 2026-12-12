@@ -455,6 +455,33 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
     }
 }
 
+/** Per-pixel average of same-sized bitmaps (burst stack / long-exposure). */
+fun averageBitmaps(bitmaps: List<Bitmap>): Bitmap? {
+    if (bitmaps.isEmpty()) return null
+    val first = bitmaps.first()
+    val w = first.width; val h = first.height
+    val sums = LongArray(w * h * 3)
+    var count = 0
+    for (src0 in bitmaps) {
+        val src = if (src0.width != w || src0.height != h) Bitmap.createScaledBitmap(src0, w, h, true) else src0
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        for (i in px.indices) {
+            val c = px[i]
+            sums[i * 3] += AndroidColor.red(c)
+            sums[i * 3 + 1] += AndroidColor.green(c)
+            sums[i * 3 + 2] += AndroidColor.blue(c)
+        }
+        count++
+    }
+    if (count == 0) return null
+    val out = IntArray(w * h)
+    for (i in out.indices) {
+        out[i] = AndroidColor.argb(255, (sums[i * 3] / count).toInt(), (sums[i * 3 + 1] / count).toInt(), (sums[i * 3 + 2] / count).toInt())
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
 // ---------------------------------------------------------------- Portrait depth blur
 
 fun applyPortraitBlur(src: Bitmap, strength: Float, cx: Float, cy: Float): Bitmap {

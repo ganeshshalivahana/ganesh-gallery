@@ -236,10 +236,18 @@ fun LiquidGlassPillButton(
 
 @Composable
 fun GaneshGalleryTheme(appearanceMode: String, glassTint: Float = 0.5f, content: @Composable () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val useDark = when (appearanceMode) { "Light" -> false; "Dark" -> true; else -> systemDark }
-    val palette = (if (useDark) DarkIosPalette else LightIosPalette).copy(glassTint = glassTint.coerceIn(0f, 1f))
-    val scheme = if (useDark) darkColorScheme(
+    var palette = (if (useDark) DarkIosPalette else LightIosPalette).copy(glassTint = glassTint.coerceIn(0f, 1f))
+    val dynamic = appearanceMode == "Dynamic" && android.os.Build.VERSION.SDK_INT >= 31
+    val scheme = if (dynamic) {
+        val dyn = if (useDark) androidx.compose.material3.dynamicDarkColorScheme(ctx)
+        else androidx.compose.material3.dynamicLightColorScheme(ctx)
+        // Monet: drive the custom palette accents from the wallpaper-based scheme
+        palette = palette.copy(blue = dyn.primary, green = dyn.tertiary, red = dyn.error)
+        dyn
+    } else if (useDark) darkColorScheme(
         primary = palette.blue, background = palette.background, surface = palette.surface,
         onPrimary = Color.White, onBackground = palette.textPrimary, onSurface = palette.textPrimary, error = palette.red
     ) else lightColorScheme(

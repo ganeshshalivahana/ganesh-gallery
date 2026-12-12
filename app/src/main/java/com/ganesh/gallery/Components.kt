@@ -76,6 +76,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------- thumbnail
 
@@ -569,6 +570,7 @@ fun PhotoPreviewOverlay(
     stars: Int = 0,
     colorLabel: Int = -1,
     onSetRating: ((Int, Int) -> Unit)? = null,
+    onSetCover: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onShare: () -> Unit,
     onFavoriteToggle: () -> Unit,
@@ -702,6 +704,13 @@ fun PhotoPreviewOverlay(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+            }
+            if (onSetCover != null) {
+                Text(
+                    "Set as album cover", color = Color(0xFF409CFF), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onSetCover() }.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+                Spacer(Modifier.height(8.dp))
             }
             Row(
                 Modifier.align(Alignment.CenterHorizontally)
@@ -948,6 +957,31 @@ object PhotoActions {
         WallpaperManager.getInstance(ctx).setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
         true
     } catch (_: Exception) { false }
+
+    /** Writes GPS EXIF into an owned media file via its writable fd; false when not writable. */
+    fun applyGps(ctx: Context, item: MediaItem, lat: Double, lon: Double): Boolean {
+        if (item.isDemo || item.isVault || item.isVideo) return false
+        return try {
+            val pfd = ctx.contentResolver.openFileDescriptor(item.uri, "rw") ?: return false
+            pfd.use {
+                val ex = android.media.ExifInterface(it.fileDescriptor)
+                fun dms(abs: Double): String {
+                    val deg = abs.toInt()
+                    val minFull = (abs - deg) * 60
+                    val min = minFull.toInt()
+                    val sec = ((minFull - min) * 60 * 1000).roundToInt()
+                    return "$deg/1,$min/1,$sec/1000"
+                }
+                ex.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE, dms(kotlin.math.abs(lat)))
+                ex.setAttribute(android.media.ExifInterface.TAG_GPS_LATITUDE_REF, if (lat >= 0) "N" else "S")
+                ex.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE, dms(kotlin.math.abs(lon)))
+                ex.setAttribute(android.media.ExifInterface.TAG_GPS_LONGITUDE_REF, if (lon >= 0) "E" else "W")
+                ex.setAttribute(android.media.ExifInterface.TAG_GPS_VERSION_ID, "2.2.0.0")
+                ex.saveAttributes()
+            }
+            true
+        } catch (_: Exception) { false }
+    }
 
     fun openInMaps(ctx: Context, lat: Double, lon: Double) {
         try {

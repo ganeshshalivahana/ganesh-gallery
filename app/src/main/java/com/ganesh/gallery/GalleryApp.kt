@@ -23,7 +23,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,7 +48,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -130,12 +141,20 @@ class GalleryController(
     var aiIndexState by mutableStateOf("idle")
     var personFavIds by mutableStateOf<Set<String>>(emptySet())
     var ratings by mutableStateOf<Map<String, Pair<Int, Int>>>(GalleryStore.ratingsMap(appCtx))
+    var smartAlbums by mutableStateOf<List<SmartAlbum>>(GalleryStore.smartAlbums(appCtx))
+    var albumCoverVersion by mutableIntStateOf(0)
     var vaultVersion by mutableIntStateOf(0)
     var vaultUnlocked by mutableStateOf(false)
     var onboardingSeen by mutableStateOf(GalleryStore.onboardingSeen(appCtx))
     var collageItems by mutableStateOf<List<MediaItem>?>(null)
     var markupItem by mutableStateOf<MediaItem?>(null)
     var cleanupItem by mutableStateOf<MediaItem?>(null)
+    var splashItem by mutableStateOf<MediaItem?>(null)
+    var skyItem by mutableStateOf<MediaItem?>(null)
+    var hueItem by mutableStateOf<MediaItem?>(null)
+    var smartCropItem by mutableStateOf<MediaItem?>(null)
+    var parallaxItem by mutableStateOf<MediaItem?>(null)
+    var textItem by mutableStateOf<MediaItem?>(null)
     var videoEditItem by mutableStateOf<MediaItem?>(null)
     var memoryEditItems by mutableStateOf<List<MediaItem>?>(null)
     var memoryEditTitle by mutableStateOf("")
@@ -273,6 +292,82 @@ class GalleryController(
     fun setFav(item: MediaItem, value: Boolean) {
         GalleryStore.setFavorite(appCtx, item, value)
         refreshStoreState(invalidateVisible = false); favVersion++
+    }
+
+    fun smartAlbumItems(sa: SmartAlbum): List<MediaItem> {
+        val labelNeedle = sa.label.lowercase()
+        val personNeedle = sa.person.lowercase()
+        return visibleItems().filter { item ->
+            when (sa.kind) {
+                "Photos" -> if (item.isVideo) return@filter false
+                "Videos" -> if (!item.isVideo) return@filter false
+            }
+            if (sa.favOnly && !isFav(item)) return@filter false
+            when (sa.screenshots) {
+                -1 -> if (item.isScreenshot) return@filter false
+                1 -> if (!item.isScreenshot) return@filter false
+            }
+            val (stars, color) = ratingOf(item)
+            if (stars < sa.minStars) return@filter false
+            if (sa.color >= 0 && color != sa.color) return@filter false
+            if (labelNeedle.isNotBlank()) {
+                val hay = (labelsForItem(item).joinToString(" ") + " " + ocrTextFor(item)).lowercase()
+                if (!hay.contains(labelNeedle)) return@filter false
+            }
+            if (personNeedle.isNotBlank()) {
+                val matches = people.any { p ->
+                    personDisplayName(p).lowercase() == personNeedle && p.items.any { it.key == item.key }
+                }
+                if (!matches) return@filter false
+            }
+            true
+        }
+    }
+
+    fun createSmartAlbum(sa: SmartAlbum) {
+        val list = smartAlbums.toMutableList()
+        val idx = list.indexOfFirst { it.name == sa.name }
+        if (idx >= 0) list[idx] = sa else list += sa
+        GalleryStore.saveSmartAlbums(appCtx, list)
+        smartAlbums = GalleryStore.smartAlbums(appCtx)
+    }
+
+    fun deleteSmartAlbum(name: String) {
+        val list = smartAlbums.filter { it.name != name }
+        GalleryStore.saveSmartAlbums(appCtx, list)
+        smartAlbums = GalleryStore.smartAlbums(appCtx)
+    }
+
+    fun setAlbumCover(albumName: String, itemKey: String) {
+        GalleryStore.setAlbumCover(appCtx, albumName, itemKey)
+        albumCoverVersion++
+    }
+
+    /** Batch rename with {n} (zero-padded), {date} (yyyyMMdd), {name} tokens. Own-media only; returns renamed count. */
+    fun batchRename(items: List<MediaItem>, pattern: String): Int {
+        if (pattern.isBlank()) return 0
+        val sorted = items.sortedBy { it.dateTakenMs }
+        val width = maxOf(3, sorted.size.toString().length)
+        var done = 0
+        sorted.forEachIndexed { idx, item ->
+            if (item.isDemo || item.isVault) return@forEachIndexed
+            val newBase = pattern
+                .replace("{n}", (idx + 1).toString().padStart(width, '0'))
+                .replace("{date}", java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date(item.dateTakenMs)))
+                .replace("{name}", item.baseName)
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            if (newBase.isBlank()) return@forEachIndexed
+            val newName = if (item.extension.isNotBlank()) "$newBase.${item.extension}" else newBase
+            val updated = try {
+                appCtx.contentResolver.update(
+                    item.uri,
+                    android.content.ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) },
+                    null, null
+                )
+            } catch (_: Exception) { 0 }
+            if (updated > 0) done++
+        }
+        return done
     }
 
     fun ratingOf(item: MediaItem): Pair<Int, Int> = ratings[item.key] ?: (0 to -1)
@@ -522,6 +617,14 @@ class GalleryController(
             }
             personFavIds = GalleryStore.personFavIds(appCtx)
             people = clusters.sortedWith(compareByDescending<PersonCluster> { it.id in personFavIds }.thenByDescending { it.items.size })
+            try {
+                GalleryStore.setWidgetPeople(
+                    appCtx,
+                    people.take(4).map { p ->
+                        (GalleryStore.personName(appCtx, p.id).ifBlank { p.displayName.ifBlank { "Person" } }) to p.cover.uri.toString()
+                    }
+                )
+            } catch (_: Exception) {}
             peopleState = "done"
             } catch (_: Exception) {
                 peopleState = "failed"
@@ -839,6 +942,12 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
     BackHandler(enabled = ctrl.slideshowItems != null) { ctrl.stopSlideshow() }
     BackHandler(enabled = ctrl.markupItem != null) { ctrl.markupItem = null }
     BackHandler(enabled = ctrl.cleanupItem != null) { ctrl.cleanupItem = null }
+    BackHandler(enabled = ctrl.splashItem != null) { ctrl.splashItem = null }
+    BackHandler(enabled = ctrl.skyItem != null) { ctrl.skyItem = null }
+    BackHandler(enabled = ctrl.hueItem != null) { ctrl.hueItem = null }
+    BackHandler(enabled = ctrl.smartCropItem != null) { ctrl.smartCropItem = null }
+    BackHandler(enabled = ctrl.parallaxItem != null) { ctrl.parallaxItem = null }
+    BackHandler(enabled = ctrl.textItem != null) { ctrl.textItem = null }
     BackHandler(enabled = ctrl.videoEditItem != null) { ctrl.videoEditItem = null }
     BackHandler(enabled = ctrl.collageItems != null) { ctrl.collageItems = null }
     BackHandler(enabled = ctrl.memoryEditItems != null) { ctrl.memoryEditItems = null }
@@ -871,13 +980,25 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
         }
     }
     val hazeState = remember { HazeState() }
+    val isTv = remember {
+        (ctx.getSystemService(android.app.UiModeManager::class.java)?.currentModeType
+            ?: android.content.res.Configuration.UI_MODE_TYPE_NORMAL) ==
+            android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+    }
     LiquidGlassAmbientBackground(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
         when {
+            isTv -> TvSlideshowScreen(ctrl)
             !ctrl.onboardingSeen -> OnboardingScreen(ctrl)
             ctrl.slideshowItems != null -> SlideshowScreen(ctrl)
             ctrl.markupItem != null -> MarkupScreen(ctrl, ctrl.markupItem!!)
             ctrl.cleanupItem != null -> CleanupScreen(ctrl, ctrl.cleanupItem!!)
+            ctrl.splashItem != null -> ColorSplashScreen(ctrl, ctrl.splashItem!!)
+            ctrl.skyItem != null -> SkyReplaceScreen(ctrl, ctrl.skyItem!!)
+            ctrl.hueItem != null -> HueShiftScreen(ctrl, ctrl.hueItem!!)
+            ctrl.smartCropItem != null -> SmartCropScreen(ctrl, ctrl.smartCropItem!!)
+            ctrl.parallaxItem != null -> ParallaxScreen(ctrl, ctrl.parallaxItem!!)
+            ctrl.textItem != null -> TextTranslateScreen(ctrl, ctrl.textItem!!)
             ctrl.videoEditItem != null -> VideoEditScreen(ctrl, ctrl.videoEditItem!!)
             ctrl.collageItems != null -> CollageScreen(ctrl, ctrl.collageItems!!)
             ctrl.memoryEditItems != null -> MemoryEditScreen(ctrl, ctrl.memoryEditItems!!, ctrl.memoryEditTitle)
@@ -916,6 +1037,7 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
         }
         if (ctrl.onboardingSeen && ctrl.viewerItems == null && lastViewerItems == null && ctrl.slideshowItems == null &&
             ctrl.editingItem == null && ctrl.markupItem == null && ctrl.cleanupItem == null &&
+            ctrl.splashItem == null && ctrl.skyItem == null && ctrl.hueItem == null && ctrl.smartCropItem == null && ctrl.parallaxItem == null && ctrl.textItem == null &&
             ctrl.videoEditItem == null && ctrl.collageItems == null && ctrl.memoryEditItems == null &&
             !ctrl.detailActive && !ctrl.showSettings
         ) {
@@ -1069,6 +1191,59 @@ fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeS
     }
 }
 
+// ---------------------------------------------------------------- TV slideshow
+
+@Composable
+fun TvSlideshowScreen(ctrl: GalleryController) {
+    val ctx = LocalContext.current
+    val items = remember(ctrl.allItems, ctrl.favVersion) { ctrl.visibleItems() }
+    var index by remember { mutableIntStateOf(0) }
+    var playing by remember { mutableStateOf(true) }
+    LaunchedEffect(index, playing) {
+        if (playing && items.isNotEmpty()) {
+            delay(5000)
+            index = (index + 1) % items.size
+        }
+    }
+    val item = items.getOrNull(index.coerceIn(0, maxOf(0, items.lastIndex)))
+    var bmp by remember(item?.key) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(item?.key) {
+        val it = item
+        if (it != null) bmp = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, it, 1920) }
+    }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    androidx.activity.compose.BackHandler { (ctx as? android.app.Activity)?.finish() }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(focusRequester).focusable()
+            .onKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (ev.key) {
+                    Key.DirectionRight -> { if (items.isNotEmpty()) index = (index + 1) % items.size; true }
+                    Key.DirectionLeft -> { if (items.isNotEmpty()) index = (index - 1 + items.size) % items.size; true }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { playing = !playing; true }
+                    else -> false
+                }
+            }
+    ) {
+        val b = bmp
+        if (b != null) {
+            Image(b.asImageBitmap(), contentDescription = item?.displayName, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        } else {
+            androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+        }
+        Column(Modifier.align(Alignment.BottomStart).padding(36.dp)) {
+            Text(item?.let { fmtDate(it.dateTakenMs) } ?: "", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (items.isEmpty()) "No photos" else "${index + 1} of ${items.size}  •  ◀ ▶ browse  •  OK ${if (playing) "pause" else "play"}",
+                color = Color.White.copy(alpha = 0.75f), fontSize = 15.sp
+            )
+        }
+    }
+}
+
 // ---------------------------------------------------------------- onboarding
 
 @Composable
@@ -1160,6 +1335,30 @@ fun SettingsScreen(ctrl: GalleryController) {
     var davProgress by remember { mutableFloatStateOf(0f) }
     var davText by remember { mutableStateOf("") }
     var davCancelled by remember { mutableStateOf(false) }
+    var dailyWp by remember { mutableStateOf(GalleryStore.dailyWallpaper(ctx)) }
+    var rediscoveryOn by remember { mutableStateOf(GalleryStore.rediscoveryEnabled(ctx)) }
+    var iconChoice by remember { mutableStateOf(GalleryStore.appIcon(ctx)) }
+    var showIconPicker by remember { mutableStateOf(false) }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { /* scheduling works regardless; notifications just won't post if denied */ }
+    fun applyAppIcon(choice: String) {
+        iconChoice = choice
+        GalleryStore.setAppIcon(ctx, choice)
+        val pm = ctx.packageManager
+        fun setEnabled(component: android.content.ComponentName, enabled: Boolean) {
+            try {
+                pm.setComponentEnabledSetting(
+                    component,
+                    if (enabled) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP
+                )
+            } catch (_: Exception) {}
+        }
+        setEnabled(android.content.ComponentName(ctx.packageName, MainActivity::class.java.name), choice == "default")
+        setEnabled(android.content.ComponentName(ctx.packageName, ctx.packageName + ".MainActivityIconSunset"), choice == "sunset")
+        setEnabled(android.content.ComponentName(ctx.packageName, ctx.packageName + ".MainActivityIconOcean"), choice == "ocean")
+        setEnabled(android.content.ComponentName(ctx.packageName, ctx.packageName + ".MainActivityIconMono"), choice == "mono")
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LiquidGlassCircleButton(onClick = { ctrl.showSettings = false }) {
@@ -1171,7 +1370,26 @@ fun SettingsScreen(ctrl: GalleryController) {
         Spacer(Modifier.height(18.dp))
 
         SettingsSection("Appearance")
-        SegmentedGlass(listOf("System", "Light", "Dark"), ctrl.appearance, { ctrl.applyAppearance(it) }, Modifier.fillMaxWidth())
+        SegmentedGlass(listOf("System", "Light", "Dark", "Dynamic"), ctrl.appearance, { ctrl.applyAppearance(it) }, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        SettingNavRow(Icons.Filled.Apps, "App Icon", when (iconChoice) { "sunset" -> "Sunset"; "ocean" -> "Ocean"; "mono" -> "Mono"; else -> "Default" }) { showIconPicker = true }
+        if (showIconPicker) {
+            GlassDialog(onDismiss = { showIconPicker = false }) {
+                Text("App Icon", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                listOf("default" to "Default", "sunset" to "Sunset", "ocean" to "Ocean", "mono" to "Mono").forEach { (value, label) ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                            applyAppIcon(value); showIconPicker = false; toast(ctx, "Launcher icon updated")
+                        }.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = palette.textPrimary, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        if (iconChoice == value) Text("✓", color = palette.blue, fontSize = 16.sp)
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Liquid Glass", color = palette.textPrimary, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -1247,6 +1465,23 @@ fun SettingsScreen(ctrl: GalleryController) {
 
         Spacer(Modifier.height(20.dp))
         Spacer(Modifier.height(20.dp))
+        SettingsSection("Daily Automations")
+        SettingSwitchRow(Icons.Filled.Wallpaper, "Daily Shuffle Wallpaper", "A new wallpaper every day", dailyWp) { v ->
+            dailyWp = v
+            GalleryStore.setDailyWallpaper(ctx, v)
+            DailyJobs.scheduleWallpaper(ctx, v)
+            toast(ctx, if (v) "Daily wallpaper on" else "Daily wallpaper off")
+        }
+        SettingSwitchRow(Icons.Filled.Notifications, "Weekly Rediscoveries", "A memory in your notifications", rediscoveryOn) { v ->
+            rediscoveryOn = v
+            GalleryStore.setRediscoveryEnabled(ctx, v)
+            DailyJobs.scheduleRediscovery(ctx, v)
+            if (v && android.os.Build.VERSION.SDK_INT >= 33) {
+                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+            toast(ctx, if (v) "Weekly rediscoveries on" else "Weekly rediscoveries off")
+        }
+
         SettingsSection("Backup (WebDAV)")
         Text(
             "Back up your library to your own Nextcloud/NAS server. Files already present are skipped, so re-running resumes. Encrypted-vault photos are not uploaded.",

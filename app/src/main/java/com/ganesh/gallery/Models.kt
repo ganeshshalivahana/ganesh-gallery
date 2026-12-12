@@ -120,6 +120,18 @@ data class CustomAlbum(
     var shared: Boolean = false
 )
 
+/** Auto-updating album from rules. kind: All/Photos/Videos; screenshots: -1 exclude, 0 any, 1 only; color: -1 any, 0..4 labels. */
+data class SmartAlbum(
+    val name: String,
+    val label: String = "",
+    val minStars: Int = 0,
+    val color: Int = -1,
+    val kind: String = "All",
+    val favOnly: Boolean = false,
+    val screenshots: Int = 0,
+    val person: String = ""
+)
+
 data class PlaceGroup(val label: String, val lat: Double, val lon: Double, val items: List<MediaItem>)
 
 data class PersonCluster(
@@ -313,6 +325,53 @@ object GalleryStore {
         prefs(ctx).edit().putStringSet("vault", s).apply()
     }
 
+    // ---- smart albums (rules, auto-updating) ----
+    fun smartAlbums(ctx: Context): List<SmartAlbum> {
+        val raw = prefs(ctx).getString("smart_albums_json", null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw); val out = mutableListOf<SmartAlbum>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out += SmartAlbum(
+                    name = o.optString("name", "Smart Album"),
+                    label = o.optString("label", ""),
+                    minStars = o.optInt("minStars", 0),
+                    color = o.optInt("color", -1),
+                    kind = o.optString("kind", "All"),
+                    favOnly = o.optBoolean("favOnly", false),
+                    screenshots = o.optInt("screenshots", 0),
+                    person = o.optString("person", "")
+                )
+            }
+            out
+        } catch (_: Exception) { emptyList() }
+    }
+    fun saveSmartAlbums(ctx: Context, albums: List<SmartAlbum>) {
+        val arr = org.json.JSONArray()
+        albums.forEach { a ->
+            val o = org.json.JSONObject()
+            o.put("name", a.name); o.put("label", a.label); o.put("minStars", a.minStars)
+            o.put("color", a.color); o.put("kind", a.kind); o.put("favOnly", a.favOnly)
+            o.put("screenshots", a.screenshots); o.put("person", a.person)
+            arr.put(o)
+        }
+        prefs(ctx).edit().putString("smart_albums_json", arr.toString()).apply()
+    }
+
+    // ---- per-album cover photos: encoded "albumName|itemKey" entries ----
+    fun albumCover(ctx: Context, albumName: String): String? {
+        val prefix = encField(albumName) + "|"
+        return (prefs(ctx).getStringSet("album_covers", emptySet()) ?: emptySet())
+            .firstOrNull { it.startsWith(prefix) }?.substring(prefix.length)?.let { decField(it) }
+    }
+    fun setAlbumCover(ctx: Context, albumName: String, itemKey: String) {
+        val s = (prefs(ctx).getStringSet("album_covers", emptySet()) ?: emptySet()).toMutableSet()
+        val prefix = encField(albumName) + "|"
+        s.removeAll { it.startsWith(prefix) }
+        s += prefix + encField(itemKey)
+        prefs(ctx).edit().putStringSet("album_covers", s).apply()
+    }
+
     // ---- onboarding + WebDAV backup settings (password stored Crypto-encrypted) ----
     fun onboardingSeen(ctx: Context): Boolean = prefs(ctx).getBoolean("onboarded", false)
     fun setOnboardingSeen(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("onboarded", v).apply()
@@ -326,6 +385,41 @@ object GalleryStore {
             .putString("webdav_pass_enc", if (password.isEmpty()) "" else Crypto.encryptText(password))
             .apply()
     }
+
+    // ---- daily jobs (wallpaper shuffle / rediscovery notifications) ----
+    fun dailyWallpaper(ctx: Context): Boolean = prefs(ctx).getBoolean("daily_wallpaper", false)
+    fun setDailyWallpaper(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("daily_wallpaper", v).apply()
+    fun rediscoveryEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("rediscovery_enabled", false)
+    fun setRediscoveryEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("rediscovery_enabled", v).apply()
+    fun rediscoveryLastMs(ctx: Context): Long = prefs(ctx).getLong("rediscovery_last_ms", 0L)
+    fun setRediscoveryLastMs(ctx: Context, v: Long) = prefs(ctx).edit().putLong("rediscovery_last_ms", v).apply()
+
+    // ---- widget configuration: per-widget source + cached people covers ----
+    fun widgetSource(ctx: Context, widgetId: Int): String =
+        prefs(ctx).getString("widget_source_$widgetId", "auto") ?: "auto"
+    fun setWidgetSource(ctx: Context, widgetId: Int, source: String) =
+        prefs(ctx).edit().putString("widget_source_$widgetId", source).apply()
+    fun widgetPeople(ctx: Context): List<Pair<String, String>> {
+        val raw = prefs(ctx).getString("widget_people_json", null) ?: return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw); val out = mutableListOf<Pair<String, String>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out += (o.optString("name", "Person") to o.optString("uri", ""))
+            }
+            out.filter { it.second.isNotBlank() }
+        } catch (_: Exception) { emptyList() }
+    }
+    fun setWidgetPeople(ctx: Context, people: List<Pair<String, String>>) {
+        val arr = org.json.JSONArray()
+        people.forEach { (name, uri) ->
+            val o = org.json.JSONObject(); o.put("name", name); o.put("uri", uri); arr.put(o)
+        }
+        prefs(ctx).edit().putString("widget_people_json", arr.toString()).apply()
+    }
+
+    fun appIcon(ctx: Context): String = prefs(ctx).getString("app_icon", "default") ?: "default"
+    fun setAppIcon(ctx: Context, v: String) = prefs(ctx).edit().putString("app_icon", v).apply()
 
     // ---- AI cache: OCR text / image labels per photo key, one JSON blob per kind ----
     fun aiMap(ctx: Context, kind: String): MutableMap<String, String> {
@@ -343,7 +437,7 @@ object GalleryStore {
 
     // ---- Collections sections: order + collapse state ----
     val defaultSectionOrder = listOf(
-        "recentdays", "peoplepets", "memories", "trips", "featured",
+        "foryou", "recentdays", "peoplepets", "memories", "trips", "featured",
         "mediatypes", "utilities", "albums", "places", "pinned", "folders"
     )
     fun collapsedSections(ctx: Context): Set<String> =

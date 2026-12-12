@@ -128,7 +128,7 @@ object VisualSimilarity {
         } catch (_: Exception) { null }
     }
 
-    private fun intersection(a: FloatArray, b: FloatArray): Float {
+    fun intersection(a: FloatArray, b: FloatArray): Float {
         var s = 0f
         for (i in a.indices) s += minOf(a[i], b[i])
         return s
