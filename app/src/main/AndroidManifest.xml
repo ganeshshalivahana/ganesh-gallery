@@ -45,8 +45,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <!-- content:// only, matching parseIncomingUris (B16): file://
+                     paths from other apps/browsers must never be opened -->
                 <data android:scheme="content" />
-                <data android:scheme="file" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="video/*" />
             </intent-filter>

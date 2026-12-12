@@ -370,10 +370,10 @@ object PhotoRepository {
         return out.sortedByDescending { it.dateTakenMs }
     }
 
-    private fun query(ctx: Context, uri: Uri, video: Boolean): List<MediaItem> {
+    private fun query(ctx: Context, uri: Uri, video: Boolean, selection: String? = null, selectionArgs: Array<String>? = null): List<MediaItem> {
         val isFavCol = "is_favorite"
         val cols = mutableListOf(
-            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_MODIFIED,
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.SIZE
         )
@@ -381,9 +381,11 @@ object PhotoRepository {
         if (!video && Build.VERSION.SDK_INT >= 30) cols += isFavCol
         val list = mutableListOf<MediaItem>()
         try {
-            ctx.contentResolver.query(uri, cols.toTypedArray(), null, null, null)?.use { c ->
+            ctx.contentResolver.query(uri, cols.toTypedArray(), selection, selectionArgs, null)?.use { c ->
                 val idI = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val dateI = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                val dateAddedI = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val dateModifiedI = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 val bucketI = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                 val nameI = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val wI = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
@@ -397,7 +399,13 @@ object PhotoRepository {
                         id = id,
                         uri = ContentUris.withAppendedId(uri, id),
                         isVideo = video,
-                        dateTakenMs = if (dateI >= 0) c.getLong(dateI) else 0L,
+                        // DATE_TAKEN is 0/null for downloads & many videos — fall back to
+                        // DATE_ADDED, then DATE_MODIFIED (both epoch seconds; some OEM
+                        // providers only populate the latter) instead of showing
+                        // Jan 1, 1970 and sorting/grouping at the dawn of time.
+                        dateTakenMs = if (dateI >= 0 && c.getLong(dateI) > 0L) c.getLong(dateI)
+                            else if (dateAddedI >= 0 && c.getLong(dateAddedI) > 0L) c.getLong(dateAddedI) * 1000L
+                            else if (dateModifiedI >= 0) c.getLong(dateModifiedI) * 1000L else 0L,
                         bucket = if (bucketI >= 0) c.getString(bucketI) ?: "Camera" else "Camera",
                         displayName = if (nameI >= 0) c.getString(nameI) ?: "IMG" else "IMG",
                         width = if (wI >= 0) c.getInt(wI) else 0,
@@ -418,12 +426,15 @@ object PhotoRepository {
         try {
             val seg = uri.lastPathSegment ?: ""
             val id = seg.substringAfterLast('/').toLongOrNull()
+            // Query by _ID directly: resolving up to 50 shared URIs used to load the
+            // ENTIRE library table once per URI just to find a single row.
+            val byId = MediaStore.MediaColumns._ID + "=?"
             if (id != null && (uri.toString().contains("media/external/images") || uri.toString().contains("/images/media"))) {
-                val found = query(ctx, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false).firstOrNull { it.id == id }
+                val found = query(ctx, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, byId, arrayOf(id.toString())).firstOrNull { it.id == id }
                 if (found != null) return found
             }
             if (id != null && uri.toString().contains("media/external/video")) {
-                val found = query(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true).firstOrNull { it.id == id }
+                val found = query(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, byId, arrayOf(id.toString())).firstOrNull { it.id == id }
                 if (found != null) return found
             }
         } catch (_: Exception) {}
@@ -443,11 +454,15 @@ object PhotoRepository {
                 }
             }
             if (w == 0 || date == 0L) {
-                val r = MediaMetadataRetriever(); r.setDataSource(ctx, uri)
-                if (isVideo) dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_IMAGE_WIDTH)?.toIntOrNull() ?: w
-                h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_IMAGE_HEIGHT)?.toIntOrNull() ?: h
-                r.release()
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(ctx, uri)
+                    if (isVideo) dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_IMAGE_WIDTH)?.toIntOrNull() ?: w
+                    h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_IMAGE_HEIGHT)?.toIntOrNull() ?: h
+                } finally {
+                    try { r.release() } catch (_: Exception) {}
+                }
             }
             if (!isVideo && (w == 0 || date == 0L)) {
                 ctx.contentResolver.openInputStream(uri)?.use { ins ->
@@ -471,9 +486,14 @@ object PhotoRepository {
         if (item.isDemo) return SampleArt.bitmap(item.demoSeed ?: 0, 1200)
         return try {
             if (item.isVideo) {
-                val r = MediaMetadataRetriever(); r.setDataSource(ctx, item.uri)
-                val bmp = r.getFrameAtTime(0)
-                r.release(); bmp?.let { scaleBitmap(it, maxDim) }
+                val r = MediaMetadataRetriever()
+                val bmp = try {
+                    r.setDataSource(ctx, item.uri)
+                    r.getFrameAtTime(0)
+                } finally {
+                    try { r.release() } catch (_: Exception) {}
+                }
+                bmp?.let { scaleBitmap(it, maxDim) }
             } else {
                 ctx.contentResolver.openInputStream(item.uri)?.use { ins ->
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -678,13 +698,17 @@ object PhotoRepository {
         if (item.isDemo) return ExifInfo(model = "Demo Camera", width = item.width, height = item.height)
         return try {
             if (item.isVideo) {
-                val r = MediaMetadataRetriever(); r.setDataSource(ctx, item.uri)
-                val info = ExifInfo(
-                    model = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: "",
-                    videoRes = "${item.width} × ${item.height}",
-                    videoFps = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE) ?: ""
-                )
-                r.release(); info
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(ctx, item.uri)
+                    ExifInfo(
+                        model = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: "",
+                        videoRes = "${item.width} × ${item.height}",
+                        videoFps = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE) ?: ""
+                    )
+                } finally {
+                    try { r.release() } catch (_: Exception) {}
+                }
             } else {
                 ctx.contentResolver.openInputStream(item.uri)?.use { ins ->
                     val ex = ExifInterface(ins)
@@ -713,7 +737,16 @@ object PhotoRepository {
             if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-        ctx.contentResolver.openOutputStream(uri)?.use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+        var saved = false
+        try {
+            ctx.contentResolver.openOutputStream(uri)?.use { out -> saved = bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+        } catch (_: Exception) { saved = false }
+        if (!saved) {
+            // don't leave an empty/corrupt IS_PENDING row behind (same failure mode
+            // B15 fixed for duplicateItem, this path was missed)
+            try { ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            return null
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             ctx.contentResolver.update(uri, values, null, null)

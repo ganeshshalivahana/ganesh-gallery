@@ -83,3 +83,50 @@ Fix: 82dp segments + single-line label.
 - Configuration: android:allowBackup true -> false (prefs with hidden-album keys, GPS cache, OCR text no longer backup-extractable). Shipped APK switched from debuggable debug build to a release build (non-debuggable verified on device: flags=0x0) signed with the personal debug cert for sideload upgrades. NOTE: generate a private keystore before distributing beyond own devices — the default debug cert is public knowledge.
 - Logging: removed all Log.d (GeoFix wrote filenames + diagnostics; PinchGrid gesture logs). lintDebug passes with 0 errors.
 - Dependencies: removed unused lifecycle-runtime-ktx (compile-verified via transitive runtime), core-ktx 1.17.0 -> 1.19.1. Compose BOM / Kotlin / Haze major upgrades deliberately NOT applied blind (behavior/API migration risk) — recommend a dedicated upgrade+retest cycle.
+
+## B17 — Collections duplicate LazyRow keys (S2, fixed)
+- Album tiles were keyed by title only: a custom album named "Favorites"/"Recents"/"Videos" (or two albums renamed to the same name) collided with the built-in tiles -> duplicate-key crash on Collections (same class as B01/B15). Trips (keyed by bucket+date-range title) and Memories (title+subtitle) could collide the same way (two same-bucket trips spanning the same days).
+- Fix: index-prefixed keys for album tiles, trips and memories; MediaGrid's empty-row fallback key is now index-suffixed instead of the constant "row". Verified on device: Collections stable 30s+ with People detection completing.
+
+## B18 — Editor/PNG saves orphaned pending MediaStore rows (fixed)
+- B15 fixed duplicateItem, but saveBitmapCopy (editor/markup/cleanup/collage) and savePngCopy (subject cutout) ignored compress()'s Boolean result and cleared IS_PENDING even when the write failed or the output stream was null — empty/corrupt photos in Pictures/GaneshGallery reported as successful saves. Video trim had the same hole (empty pending row in Movies/GaneshGallery on copy failure).
+- Fix: all three check the write result and delete the destination row on failure, returning null. Trim tracks the dest Uri and deletes it in finally unless the copy completed.
+
+## B19 — MediaMetadataRetriever / ML Kit client leaks on exception paths (fixed)
+- All retriever sites called release() only on the happy path; a throwing setDataSource()/extractMetadata()/getFrameAtTime() leaked the native retriever (7 sites: itemForUri, loadBitmap, exifInfo, preview aspect, long-exposure composite, slo-mo scan, video-edit rotation). All now release in finally.
+- AiVision detectObjects/segmentSubject closed their ML Kit clients only on the happy path; now closed in finally.
+
+## B20 — System Back exited the app from Editor and long-press Preview (S2, fixed)
+- No BackHandler covered editingItem (the root viewer handler is disabled while editing, and the EditScreen had none): Back in the editor finished the activity instead of returning to the viewer — and would have bypassed the discard-changes confirm anyway. PhotoPreviewOverlay likewise had no handler: Back exited the app instead of closing the preview.
+- Fix: EditScreen registers its own BackHandler -> tryClose() (discard confirm when modified); PhotoPreviewOverlay registers BackHandler -> onDismiss(). Verified on device (editor Back returns to viewer, with confirm when edits are unsaved; preview Back returns to library).
+
+## B21 — VIEW/SEND intents while app already running were ignored (fixed)
+- launchMode is singleTop but onNewIntent was never overridden and incoming URIs were parsed only in onCreate: sharing/viewing another photo while the app was running did nothing. The VIEW intent-filter also still advertised file://, contradicting B16's content-only runtime filter.
+- Fix: MainActivity holds incoming URIs + a sequence counter in Compose state and implements onNewIntent (seq bump re-processes even the same URI shared twice); GalleryApp's effect keys on (uris, seq) and opens the viewer for any non-empty resolution. file:// scheme removed from the manifest. Verified on device: VIEW for a video delivered to the running instance opened the viewer and played it.
+
+## B22 — VideoPlayer kept the first item's VideoView (fixed)
+- AndroidView's factory runs once per node, but VideoPlayer's state is remember(item.key): at reused call sites (slideshow advancing to a video slide; pager page reuse after the list shrinks) the keyed state reset while the old VideoView/factory survived, so videoView/prepared never got set for the new item and the spinner showed forever.
+- Fix: AndroidView is now wrapped in key(item.key, uri). Also guarded the position/bounce polling loops (currentPosition/duration can throw on error/released players — an uncaught throw in LaunchedEffect would crash) and clamped the scrubber fraction to 0..1 (an out-of-range Slider value crashes).
+
+## B23 — Editor slider crash with Auto Enhance (S3, fixed)
+- Tools-tab sliders display *effective* values (auto-enhance adds +6/+12/+22), so brightness 60 became 66 in a -60..60 Slider -> IllegalArgumentException on recomposition. Same for the Adjust ruler.
+- Fix: RulerSlider and EditSliderRow clamp the displayed value into range. Verified on device: brightness eff=62 with Auto Enhance on, no crash.
+
+## B24 — Double-tap Done saved twice (fixed)
+- EditScreen.doSave and the Markup/Clean Up/Collage Done handlers set `saving = true` but never checked it: rapid double-taps launched duplicate saves (VideoEdit already guarded).
+- Fix: early return when already saving in all four paths.
+
+## B25 — Video trim "2x" speed was inverted (fixed)
+- The speed list mapped "2x" to a PTS factor of 2f, which *stretches* timestamps (0.5x playback). 0.25x (4f) and 4x (0.25f) were correct; 2x is now 0.5f.
+
+## B26 — itemForUri full-library scans; heavy-index failure handling; widget crash path (fixed)
+- itemForUri loaded the entire images/videos table once per URI just to find one _ID (up to 50 VIEW/SEND URIs = 50 full scans). Now queries with an _id=? selection.
+- ensurePeople/ensureDuplicates/ensureAiIndex/ensurePlaces had try/finally but no catch: an exception left the state stuck at "loading" forever (never retried, silently unavailable) and propagated to the Supervisor scope's uncaught handler. Now they land in a terminal "failed" state for the session (Places keeps placesLoaded=true) — no crash, and no retry loop through kickNextIndex().
+- PhotosWidgetProvider.requestUpdateAll launched buildViews() with no try/catch (unlike onUpdate): a failure crashed the app at startup. Now guarded.
+- Also corrected the ensureAiIndex comment (code takes newest 250, comment said 150).
+
+## B27 — Items without DATE_TAKEN showed Jan 1, 1970 (fixed)
+- Downloads and many videos have NULL/0 DATE_TAKEN; the app used 0 directly, showing 1970 dates and sorting/grouping them at the dawn of time. Verified on device: this OEM's provider also returns NULL DATE_ADDED for videos, with only DATE_MODIFIED populated.
+- Fix: fallback chain DATE_TAKEN (ms) -> DATE_ADDED (s) -> DATE_MODIFIED (s) in the shared MediaStore query. Verified on device: the same video went from "Jan 1, 1970" to its real Oct 2024 date.
+
+Verification for B17-B27: lintDebug passes (0 errors), testDebugUnitTest passes (new BugsRegressionTest: collage cell invariants, crop aspect ratios, EXIF date parsing), assembleDebug + assembleRelease succeed, and the B20/B21/B23/B27 paths plus a Collections/People long-stay (B01 regression), viewer Back/reopen (B07) were exercised on a physical device via adb. The earlier "To check" items (Places tile visuals, collage screen visual, Cast to a real TV, widget pinning) still need a device session with those specific peripherals/flows.

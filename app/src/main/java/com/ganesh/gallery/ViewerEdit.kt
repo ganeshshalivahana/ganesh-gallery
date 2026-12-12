@@ -109,7 +109,7 @@ fun VideoPlayer(item: MediaItem, active: Boolean, modifier: Modifier = Modifier,
             while (playing && active) {
                 delay(120)
                 val vv = videoView ?: continue
-                val pos = vv.currentPosition
+                val pos = try { vv.currentPosition } catch (_: Exception) { break }
                 if (durationMs > 0) {
                     if (bounceDir > 0f && pos >= durationMs - 250) {
                         bounceDir = -1f
@@ -129,11 +129,18 @@ fun VideoPlayer(item: MediaItem, active: Boolean, modifier: Modifier = Modifier,
     LaunchedEffect(playing, active) {
         while (playing && active) {
             delay(300)
-            videoView?.let { positionMs = it.currentPosition; if (durationMs == 0) durationMs = it.duration.coerceAtLeast(0) }
+            try {
+                videoView?.let { positionMs = it.currentPosition; if (durationMs == 0) durationMs = it.duration.coerceAtLeast(0) }
+            } catch (_: Exception) { break }
         }
     }
 
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        // key(): AndroidView's factory only runs once per node, so without this a
+        // reused call site (slideshow advancing to a video, pager page reuse after
+        // the list shrinks) kept the first item's VideoView while the keyed state
+        // above reset — videoView/prepared stayed unset and it spun forever.
+        key(item.key, item.uri.toString()) {
         AndroidView(
             factory = { ctx ->
                 VideoView(ctx).apply {
@@ -151,6 +158,7 @@ fun VideoPlayer(item: MediaItem, active: Boolean, modifier: Modifier = Modifier,
             },
             modifier = Modifier.fillMaxSize()
         )
+        }
         if (!prepared) {
             androidx.compose.material3.CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp))
         }
@@ -169,7 +177,7 @@ fun VideoPlayer(item: MediaItem, active: Boolean, modifier: Modifier = Modifier,
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(fmtDuration(positionMs.toLong()), color = Color.White, fontSize = 12.sp)
                     Slider(
-                        value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                        value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                         onValueChange = { frac ->
                             val target = (frac * durationMs).toInt()
                             videoView?.seekTo(target); positionMs = target
@@ -1103,7 +1111,12 @@ fun SlideshowScreen(ctrl: GalleryController) {
                     np.prepare(); np.start()
                     mediaPlayer = np
                 } catch (_: Exception) { mediaPlayer = null }
-            } else if (!p.isPlaying) p.start()
+            } else if (!p.isPlaying) {
+                try { p.start() } catch (_: Exception) {
+                    try { p.release() } catch (_: Exception) {}
+                    mediaPlayer = null
+                }
+            }
         } else {
             try { if (p?.isPlaying == true) p.pause() } catch (_: Exception) {}
         }
@@ -1388,6 +1401,10 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
 
     fun close() { ctrl.editingItem = null }
     fun tryClose() { if (modified) confirmDiscard = true else close() }
+    // System Back must return to the viewer (with the discard confirm when there
+    // are unsaved edits), not exit the app: no root BackHandler covers editing.
+    // Registered after the root handlers, so it takes precedence while editing.
+    androidx.activity.compose.BackHandler { tryClose() }
     fun resetAll() {
         brightness = 0; contrast = 0; saturation = 0; autoEnhance = false
         filter = "Original"; portraitActive = false; portraitLighting = "Natural"
@@ -1408,6 +1425,7 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
         }
     }
     fun doSave() {
+        if (saving) return
         val s = src ?: return
         saving = true
         scope.launch {
@@ -1777,7 +1795,9 @@ fun RulerSlider(value: Float, range: ClosedFloatingPointRange<Float>, onChange: 
             }
         }
         Slider(
-            value = value, onValueChange = onChange, valueRange = range,
+            // clamp: callers pass auto-enhanced effective values that can exceed the
+            // raw -60..60 range — an out-of-range Slider value crashes the editor.
+            value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range,
             colors = SliderDefaults.colors(
                 thumbColor = Color.White, activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent
             ),
@@ -1791,7 +1811,7 @@ fun EditSliderRow(label: String, valueText: String, value: Float, range: ClosedF
     val palette = LocalIosPalette.current
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(label, color = palette.textPrimary.copy(alpha = 0.85f), fontSize = 14.sp, modifier = Modifier.width(96.dp))
-        Slider(value = value, onValueChange = onChange, valueRange = range,
+        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range,
             colors = SliderDefaults.colors(thumbColor = palette.blue, activeTrackColor = palette.blue, inactiveTrackColor = palette.separator),
             modifier = Modifier.weight(1f))
         Text(valueText, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.width(44.dp), maxLines = 1)

@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -847,13 +848,15 @@ fun CollectionsScreen(ctrl: GalleryController) {
         value = withContext(Dispatchers.IO) {
             val out = mutableListOf<MediaItem>()
             for (v in visible.filter { it.isVideo }.take(60)) {
+                var r: android.media.MediaMetadataRetriever? = null
                 try {
-                    val r = android.media.MediaMetadataRetriever()
+                    r = android.media.MediaMetadataRetriever()
                     r.setDataSource(ctx, v.uri)
                     val fps = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull() ?: 0f
-                    r.release()
                     if (fps >= 100f) out += v
-                } catch (_: Exception) {}
+                } catch (_: Exception) {} finally {
+                    try { r?.release() } catch (_: Exception) {}
+                }
                 if (out.size >= 24) break
             }
             out
@@ -1109,7 +1112,9 @@ fun CollectionsScreen(ctrl: GalleryController) {
                                             }
                                         }
                                     }
-                                    items(memories, key = { it.title + it.subtitle }) { mem ->
+                                    // index-prefixed key: titles/subtitles alone can collide
+                                    // (e.g. two trip-derived memories with the same bucket+range)
+                                    itemsIndexed(memories, key = { i, it -> "$i|${it.title}|${it.subtitle}" }) { _, mem ->
                                         MemoryCardView(mem, onOpen = { ctrl.openDetail(mem.title, mem.subtitle, mem.items, "memory") },
                                             onPlay = { ctrl.startSlideshow(mem.items, mem.title) })
                                     }
@@ -1132,7 +1137,7 @@ fun CollectionsScreen(ctrl: GalleryController) {
                                 onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
                             if (!isCollapsed(sectionId) && trips.isNotEmpty()) {
                                 LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(trips, key = { it.title }) { trip ->
+                                    itemsIndexed(trips, key = { i, it -> "$i|${it.title}" }) { _, trip ->
                                         TripCard(trip) { ctrl.openDetail(trip.title.substringBefore(" •"), trip.title.substringAfter(" •", ""), trip.items, "trip") }
                                     }
                                 }
@@ -1231,7 +1236,10 @@ fun CollectionsScreen(ctrl: GalleryController) {
                                 onMoveUp = { ctrl.moveSection(sectionId, -1) }, onMoveDown = { ctrl.moveSection(sectionId, 1) })
                             if (!isCollapsed(sectionId)) {
                                 LazyRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(albumTiles, key = { it.title }) { tile -> AlbumCardView(tile) }
+                                    // index-prefixed key: a custom album can be named like a
+                                    // built-in tile ("Favorites", "Recents", ...) or renamed to
+                                    // collide with another album — title alone is not unique.
+                                    itemsIndexed(albumTiles, key = { i, it -> "$i|${it.title}" }) { _, tile -> AlbumCardView(tile) }
                                 }
                             }
                         }

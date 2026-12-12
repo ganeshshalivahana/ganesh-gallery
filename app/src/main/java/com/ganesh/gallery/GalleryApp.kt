@@ -324,7 +324,7 @@ class GalleryController(
     fun kickNextIndex() { ensurePlaces(); ensurePeople(); ensureDuplicates(); ensureAiIndex() }
 
     fun ensureDuplicates() {
-        if (duplicatesState == "loading" || duplicatesState == "done" || heavyIndexRunning) return
+        if (duplicatesState == "loading" || duplicatesState == "done" || duplicatesState == "failed" || heavyIndexRunning) return
         duplicatesState = "loading"
         heavyIndexRunning = true
         scope.launch {
@@ -333,13 +333,16 @@ class GalleryController(
                 // Default pool (not IO): keeps hash/decode work off the thumbnail IO pool
                 duplicateGroups = withContext(Dispatchers.Default) { DuplicateFinder.find(appCtx, src) }
                 duplicatesState = "done"
+            } catch (_: Exception) {
+                // terminal for this session: retrying via kickNextIndex() would loop forever
+                duplicatesState = "failed"
             } finally { heavyIndexRunning = false; kickNextIndex() }
         }
     }
 
-    /** OCR + labels index for Ask Photos, newest 150 photos, persisted across launches. */
+    /** OCR + labels index for Ask Photos, newest 250 photos, persisted across launches. */
     fun ensureAiIndex() {
-        if (aiIndexState == "loading" || aiIndexState == "done" || heavyIndexRunning) return
+        if (aiIndexState == "loading" || aiIndexState == "done" || aiIndexState == "failed" || heavyIndexRunning) return
         aiIndexState = "loading"
         heavyIndexRunning = true
         scope.launch {
@@ -374,6 +377,8 @@ class GalleryController(
             }
             ocrMap = HashMap(ocr); labelMap = HashMap(labels)
             aiIndexState = "done"
+            } catch (_: Exception) {
+                aiIndexState = "failed"
             } finally { heavyIndexRunning = false; kickNextIndex() }
         }
     }
@@ -444,7 +449,7 @@ class GalleryController(
 
     // people
     fun ensurePeople() {
-        if (peopleState == "loading" || peopleState == "done" || heavyIndexRunning) return
+        if (peopleState == "loading" || peopleState == "done" || peopleState == "failed" || heavyIndexRunning) return
         peopleState = "loading"
         heavyIndexRunning = true
         scope.launch {
@@ -501,6 +506,8 @@ class GalleryController(
             personFavIds = GalleryStore.personFavIds(appCtx)
             people = clusters.sortedWith(compareByDescending<PersonCluster> { it.id in personFavIds }.thenByDescending { it.items.size })
             peopleState = "done"
+            } catch (_: Exception) {
+                peopleState = "failed"
             } finally { heavyIndexRunning = false; kickNextIndex() }
         }
     }
@@ -599,6 +606,9 @@ class GalleryController(
                 out
             }
             if (labels.isNotEmpty()) geoLabels = geoLabels + labels
+            } catch (_: Exception) {
+                // placesLoaded stays true: Places remain unavailable this session
+                // instead of crashing or retry-looping via kickNextIndex()
             } finally { heavyIndexRunning = false; kickNextIndex() }
         }
     }
@@ -625,24 +635,35 @@ class GalleryController(
 class MainActivity : ComponentActivity() {
     private var appearanceState by mutableStateOf("System")
     private var glassTintState by mutableFloatStateOf(0.5f)
+    private var incomingUris by mutableStateOf<List<Uri>>(emptyList())
+    private var incomingSeq by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appearanceState = GalleryStore.appearance(this)
         glassTintState = GalleryStore.glassTint(this)
         applyBarStyle(appearanceState)
-        val initialUris = parseIncomingUris(intent)
-        val openFirst = initialUris.isNotEmpty()
+        incomingUris = parseIncomingUris(intent)
         setContent {
             GaneshGalleryTheme(appearanceMode = appearanceState, glassTint = glassTintState) {
                 GalleryApp(
-                    initialUris = initialUris, openFirst = openFirst,
+                    initialUris = incomingUris, incomingSeq = incomingSeq,
                     onThemeChanged = { mode, tint ->
                         appearanceState = mode; glassTintState = tint; applyBarStyle(mode)
                     }
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // singleTop: VIEW/SEND intents arriving while the app is already running
+        // land here, not in onCreate — without this they were silently ignored.
+        // The seq bump forces re-processing even for the same URI shared twice.
+        incomingUris = parseIncomingUris(intent)
+        incomingSeq++
     }
 
     private fun applyBarStyle(mode: String) {
@@ -680,7 +701,7 @@ class MainActivity : ComponentActivity() {
 // ---------------------------------------------------------------- app root
 
 @Composable
-fun GalleryApp(initialUris: List<Uri>, openFirst: Boolean, onThemeChanged: (String, Float) -> Unit) {
+fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (String, Float) -> Unit) {
     val ctx = LocalContext.current
     val ctrl = remember { GalleryController(ctx.applicationContext, onThemeChanged) }
 
@@ -746,14 +767,14 @@ fun GalleryApp(initialUris: List<Uri>, openFirst: Boolean, onThemeChanged: (Stri
         }
     }
 
-    LaunchedEffect(initialUris) {
+    LaunchedEffect(initialUris, incomingSeq) {
         PhotosWidgetProvider.requestUpdateAll(ctx)
         ctrl.hasAccess = PhotoRepository.hasReadAccess(ctx)
         if (initialUris.isNotEmpty()) {
             val resolved = withContext(Dispatchers.IO) { initialUris.mapNotNull { PhotoRepository.itemForUri(ctx, it) } }
             ctrl.externalItems = resolved
             ctrl.reload(force = true)
-            if (openFirst && resolved.isNotEmpty()) delay(350).also { ctrl.openViewer(resolved, 0) }
+            if (resolved.isNotEmpty()) { delay(350); ctrl.openViewer(resolved, 0) }
         } else {
             ctrl.reload(force = true)
         }

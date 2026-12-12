@@ -235,7 +235,7 @@ fun MediaGrid(
     Box(modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
             if (topContent != null) item(key = "top") { topContent() }
-            itemsIndexed(rows, key = { _, row -> row.header ?: row.rowItems?.firstOrNull()?.key ?: "row" }) { _, row ->
+            itemsIndexed(rows, key = { idx, row -> row.header ?: row.rowItems?.firstOrNull()?.key ?: "row_$idx" }) { _, row ->
                 if (row.header != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 18.dp, bottom = 8.dp),
@@ -522,6 +522,9 @@ fun PhotoPreviewOverlay(
     val scaleAnim = remember(item.key) { Animatable(0.82f) }
     val alphaAnim = remember(item.key) { Animatable(0f) }
     val overlayScope = rememberCoroutineScope()
+    // Without this, system Back exits the app instead of closing the preview:
+    // the root BackHandlers only cover viewer/detail/settings states.
+    androidx.activity.compose.BackHandler { onDismiss() }
     LaunchedEffect(item.key) {
         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
         overlayScope.launch { scaleAnim.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) }
@@ -537,10 +540,12 @@ fun PhotoPreviewOverlay(
             try {
                 val rot = if (playItem != null) {
                     val r = android.media.MediaMetadataRetriever()
-                    r.setDataSource(previewCtx, playItem.uri)
-                    val v = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                    r.release()
-                    v
+                    try {
+                        r.setDataSource(previewCtx, playItem.uri)
+                        r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    } finally {
+                        try { r.release() } catch (_: Exception) {}
+                    }
                 } else {
                     previewCtx.contentResolver.openInputStream(item.uri)?.use { ins ->
                         val ex = android.media.ExifInterface(ins)

@@ -38,6 +38,8 @@ fun trimVideoRemux(ctx: Context, item: MediaItem, startUs: Long, endUs: Long, sp
     var muxer: MediaMuxer? = null
     var tmpFile: File? = null
     var pfd: android.os.ParcelFileDescriptor? = null
+    var destUri: Uri? = null
+    var completed = false
     try {
         pfd = ctx.contentResolver.openFileDescriptor(item.uri, "r") ?: return null
         extractor.setDataSource(pfd.fileDescriptor)
@@ -94,18 +96,26 @@ fun trimVideoRemux(ctx: Context, item: MediaItem, startUs: Long, endUs: Long, sp
             put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/GaneshGallery")
             if (android.os.Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.IS_PENDING, 1)
         }
-        val dest = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        destUri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        val dest = destUri ?: return null
+        var copied = false
         ctx.contentResolver.openOutputStream(dest)?.use { out ->
-            tmpFile.inputStream().use { it.copyTo(out) }
+            tmpFile.inputStream().use { it.copyTo(out); copied = true }
         }
+        if (!copied) return null
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0)
             ctx.contentResolver.update(dest, values, null, null)
         }
+        completed = true
         return dest
     } catch (_: Exception) {
         return null
     } finally {
+        if (!completed && destUri != null) {
+            // don't leave an (empty, still-pending) row in Movies/GaneshGallery
+            try { ctx.contentResolver.delete(destUri!!, null, null) } catch (_: Exception) {}
+        }
         try { muxer?.release() } catch (_: Exception) {}
         try { extractor.release() } catch (_: Exception) {}
         try { pfd?.close() } catch (_: Exception) {}
@@ -127,11 +137,13 @@ fun VideoEditScreen(ctrl: GalleryController, item: MediaItem) {
     var rotationDeg by remember(item.key) { mutableIntStateOf(0) }
     LaunchedEffect(item.key) {
         rotationDeg = withContext(Dispatchers.IO) {
+            val r = MediaMetadataRetriever()
             try {
-                val r = MediaMetadataRetriever(); r.setDataSource(ctx, item.uri)
-                val deg = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                r.release(); deg
-            } catch (_: Exception) { 0 }
+                r.setDataSource(ctx, item.uri)
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            } catch (_: Exception) { 0 } finally {
+                try { r.release() } catch (_: Exception) {}
+            }
         }
     }
 
@@ -213,7 +225,8 @@ fun VideoEditScreen(ctrl: GalleryController, item: MediaItem) {
             }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("0.25x Slo-mo" to 4f, "1x" to 1f, "2x" to 2f, "4x Timelapse" to 0.25f).forEach { (label, factor) ->
+                // factor multiplies presentation timestamps: >1 stretches time (slower), <1 compresses (faster)
+                listOf("0.25x Slo-mo" to 4f, "1x" to 1f, "2x" to 0.5f, "4x Timelapse" to 0.25f).forEach { (label, factor) ->
                     val sel = speedFactor == factor
                     Box(
                         Modifier.clipRounded50()

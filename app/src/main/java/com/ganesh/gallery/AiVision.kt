@@ -72,6 +72,7 @@ object AiVision {
                 .build()
             val client = com.google.mlkit.vision.objects.ObjectDetection.getClient(options)
             val image = InputImage.fromBitmap(bmp, 0)
+            try {
             val result = withTimeoutOrNull(12_000) {
                 suspendCancellableCoroutine { cont ->
                     client.process(image)
@@ -79,7 +80,6 @@ object AiVision {
                         .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
                 }
             }
-            client.close()
             result?.mapNotNull { obj ->
                 val topLabel = obj.labels.maxByOrNull { it.confidence } ?: return@mapNotNull null
                 if (topLabel.confidence < 0.5f) return@mapNotNull null
@@ -92,6 +92,9 @@ object AiVision {
                     (box.bottom.toFloat() / bmp.height).coerceIn(0f, 1f)
                 )
             } ?: emptyList()
+            } finally {
+                try { client.close() } catch (_: Exception) {}
+            }
         } catch (_: Exception) { emptyList() }
     }
 
@@ -104,16 +107,19 @@ object AiVision {
                 .build()
             val client = com.google.mlkit.vision.segmentation.subject.SubjectSegmentation.getClient(options)
             val image = InputImage.fromBitmap(bmp, 0)
-            val result = withTimeoutOrNull(20_000) {
-                suspendCancellableCoroutine { cont ->
-                    client.process(image)
-                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
-                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+            try {
+                val result = withTimeoutOrNull(20_000) {
+                    suspendCancellableCoroutine { cont ->
+                        client.process(image)
+                            .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                            .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                    }
                 }
+                val fg = result?.foregroundBitmap ?: return null
+                if (fg.width == bmp.width && fg.height == bmp.height) fg else Bitmap.createScaledBitmap(fg, bmp.width, bmp.height, true)
+            } finally {
+                try { client.close() } catch (_: Exception) {}
             }
-            client.close()
-            val fg = result?.foregroundBitmap ?: return null
-            if (fg.width == bmp.width && fg.height == bmp.height) fg else Bitmap.createScaledBitmap(fg, bmp.width, bmp.height, true)
         } catch (_: Exception) { null }
     }
 }

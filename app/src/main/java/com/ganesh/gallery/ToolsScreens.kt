@@ -74,7 +74,15 @@ fun savePngCopy(ctx: Context, bitmap: Bitmap): Uri? {
         if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-    ctx.contentResolver.openOutputStream(uri)?.use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+    var saved = false
+    try {
+        ctx.contentResolver.openOutputStream(uri)?.use { out -> saved = bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+    } catch (_: Exception) { saved = false }
+    if (!saved) {
+        // don't leave an empty/corrupt IS_PENDING row behind (same B15 failure mode)
+        try { ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+        return null
+    }
     if (Build.VERSION.SDK_INT >= 29) {
         values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
         ctx.contentResolver.update(uri, values, null, null)
@@ -139,6 +147,7 @@ fun MarkupScreen(ctrl: GalleryController, item: MediaItem) {
 
     Column(Modifier.fillMaxSize().background(palette.background)) {
         ToolTopBar("MARKUP", onCancel = { ctrl.markupItem = null }, onDone = {
+            if (saving) return@ToolTopBar
             val s = src ?: return@ToolTopBar
             if (strokes.isEmpty()) { toast(ctx, "Draw something first"); return@ToolTopBar }
             saving = true
@@ -337,6 +346,7 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
 
     Column(Modifier.fillMaxSize().background(palette.background)) {
         ToolTopBar("CLEAN UP", onCancel = { ctrl.cleanupItem = null }, onDone = {
+            if (saving) return@ToolTopBar
             val s = src ?: return@ToolTopBar
             if (strokes.isEmpty()) { toast(ctx, "Brush over the object to remove"); showHelp = true; return@ToolTopBar }
             saving = true
@@ -453,11 +463,11 @@ suspend fun detectFaceCenter(ctx: Context, item: MediaItem): Pair<Float, Float> 
 }
 
 fun compositeLongExposure(ctx: Context, item: MediaItem): Bitmap? {
+    val r = android.media.MediaMetadataRetriever()
     return try {
-        val r = android.media.MediaMetadataRetriever()
         r.setDataSource(ctx, item.uri)
-        val durMs = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: run { r.release(); return null }
-        if (durMs <= 0) { r.release(); return null }
+        val durMs = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
+        if (durMs <= 0) return null
         val frames = 12
         var acc: IntArray? = null
         var w = 0; var h = 0; var count = 0
@@ -478,7 +488,6 @@ fun compositeLongExposure(ctx: Context, item: MediaItem): Bitmap? {
             }
             count++
         }
-        r.release()
         val sums = acc ?: return null
         if (count == 0) return null
         val out = IntArray(w * h)
@@ -486,7 +495,9 @@ fun compositeLongExposure(ctx: Context, item: MediaItem): Bitmap? {
             out[i] = android.graphics.Color.rgb(sums[i * 3] / count, sums[i * 3 + 1] / count, sums[i * 3 + 2] / count)
         }
         Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
-    } catch (_: Exception) { null }
+    } catch (_: Exception) { null } finally {
+        try { r.release() } catch (_: Exception) {}
+    }
 }
 
 // ---------------------------------------------------------------- Lift subject (corner flood)
@@ -619,6 +630,7 @@ fun CollageScreen(ctrl: GalleryController, items: List<MediaItem>) {
     val cells = collageCells(template, items.size)
     Column(Modifier.fillMaxSize().background(palette.background)) {
         ToolTopBar("COLLAGE", onCancel = { ctrl.collageItems = null }, onDone = {
+            if (saving) return@ToolTopBar
             if (bitmaps.isEmpty()) return@ToolTopBar
             saving = true
             scope.launch {

@@ -62,8 +62,12 @@ class PhotosWidgetProvider : AppWidgetProvider() {
             val ids = manager.getAppWidgetIds(component)
             if (ids.isNotEmpty()) {
                 CoroutineScope(Dispatchers.IO).launch {
-                    val views = buildViews(context)
-                    ids.forEach { manager.updateAppWidget(it, views) }
+                    try {
+                        val views = buildViews(context)
+                        ids.forEach { manager.updateAppWidget(it, views) }
+                    } catch (_: Exception) {
+                        // a failed widget refresh must never crash the app at startup
+                    }
                 }
             }
         }
