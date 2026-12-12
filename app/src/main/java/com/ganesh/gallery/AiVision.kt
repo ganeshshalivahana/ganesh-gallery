@@ -214,18 +214,20 @@ object AiVision {
 
     suspend fun identifyLanguageCode(text: String): String? {
         if (text.isBlank()) return null
-        val client = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
         return try {
-            withTimeoutOrNull(10_000) {
-                suspendCancellableCoroutine { cont ->
-                    client.identifyLanguage(text)
-                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
-                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+            val client = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
+            try {
+                withTimeoutOrNull(10_000) {
+                    suspendCancellableCoroutine { cont ->
+                        client.identifyLanguage(text)
+                            .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                            .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                    }
                 }
+            } finally {
+                try { client.close() } catch (_: Exception) {}
             }
-        } catch (_: Exception) { null } finally {
-            try { client.close() } catch (_: Exception) {}
-        }
+        } catch (_: Exception) { null }
     }
 
     suspend fun translateText(text: String, sourceCode: String, targetCode: String): String? {
@@ -234,18 +236,20 @@ object AiVision {
             .setSourceLanguage(sourceCode)
             .setTargetLanguage(targetCode)
             .build()
-        val client = com.google.mlkit.nl.translate.Translation.getClient(options)
         return try {
-            withTimeoutOrNull(20_000) {
-                suspendCancellableCoroutine { cont ->
-                    client.translate(text)
-                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
-                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+            val client = com.google.mlkit.nl.translate.Translation.getClient(options)
+            try {
+                withTimeoutOrNull(20_000) {
+                    suspendCancellableCoroutine { cont ->
+                        client.translate(text)
+                            .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                            .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                    }
                 }
+            } finally {
+                try { client.close() } catch (_: Exception) {}
             }
-        } catch (_: Exception) { null } finally {
-            try { client.close() } catch (_: Exception) {}
-        }
+        } catch (_: Exception) { null }
     }
 
     suspend fun segmentSubject(ctx: Context, item: MediaItem): Bitmap? {

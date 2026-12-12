@@ -141,6 +141,8 @@ class GalleryController(
     var aiIndexState by mutableStateOf("idle")
     var personFavIds by mutableStateOf<Set<String>>(emptySet())
     var ratings by mutableStateOf<Map<String, Pair<Int, Int>>>(GalleryStore.ratingsMap(appCtx))
+    /** True while a grid is scrolling; UI drops live backdrop blur then (perf). */
+    var libraryScrolling by mutableStateOf(false)
     var smartAlbums by mutableStateOf<List<SmartAlbum>>(GalleryStore.smartAlbums(appCtx))
     var albumCoverVersion by mutableIntStateOf(0)
     var vaultVersion by mutableIntStateOf(0)
@@ -653,8 +655,13 @@ class GalleryController(
         }
     }
     fun forcePeople() { peopleState = "idle"; ensurePeople() }
+    // Plain (non-state) cache: personDisplayName is called during composition for
+    // every person row — a SharedPreferences read per row per recomposition was
+    // measurable jank in People/Search lists. Written once per id, updated on rename.
+    private val personNameCache = mutableMapOf<String, String>()
     fun personDisplayName(person: PersonCluster): String {
-        val saved = GalleryStore.personName(appCtx, person.id)
+        val saved = personNameCache[person.id]
+            ?: GalleryStore.personName(appCtx, person.id).also { personNameCache[person.id] = it }
         if (saved.isNotBlank()) return saved
         if (person.displayName.isNotBlank()) return person.displayName
         val idx = people.indexOfFirst { it.id == person.id }
@@ -663,6 +670,7 @@ class GalleryController(
     fun nameCurrentDetailPerson(name: String) {
         val id = detailPersonId ?: return
         GalleryStore.setPersonName(appCtx, id, name)
+        personNameCache[id] = name
         people = people.map { if (it.id == id) it.copy(displayName = name) else it }
         detailTitle = name
     }
@@ -960,21 +968,37 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
         }
     }
 
-    BackHandler(enabled = ctrl.slideshowItems != null) { ctrl.stopSlideshow() }
-    BackHandler(enabled = ctrl.markupItem != null) { ctrl.markupItem = null }
-    BackHandler(enabled = ctrl.cleanupItem != null) { ctrl.cleanupItem = null }
-    BackHandler(enabled = ctrl.splashItem != null) { ctrl.splashItem = null }
-    BackHandler(enabled = ctrl.skyItem != null) { ctrl.skyItem = null }
-    BackHandler(enabled = ctrl.hueItem != null) { ctrl.hueItem = null }
-    BackHandler(enabled = ctrl.smartCropItem != null) { ctrl.smartCropItem = null }
-    BackHandler(enabled = ctrl.parallaxItem != null) { ctrl.parallaxItem = null }
-    BackHandler(enabled = ctrl.textItem != null) { ctrl.textItem = null }
-    BackHandler(enabled = ctrl.videoEditItem != null) { ctrl.videoEditItem = null }
-    BackHandler(enabled = ctrl.collageItems != null) { ctrl.collageItems = null }
-    BackHandler(enabled = ctrl.memoryEditItems != null) { ctrl.memoryEditItems = null }
-    BackHandler(enabled = ctrl.editingItem == null && ctrl.viewerItems != null) { ctrl.requestCloseViewer++ }
-    BackHandler(enabled = ctrl.viewerItems == null && ctrl.detailActive) { ctrl.closeDetail() }
-    BackHandler(enabled = ctrl.showSettings && ctrl.viewerItems == null && !ctrl.detailActive) { ctrl.showSettings = false }
+    // Single prioritized back handler. Multiple BackHandlers dispatch LIFO
+    // (last registered wins), which let the viewer handler steal Back from
+    // tool screens opened over the viewer (markup/cleanup/AI tools/video
+    // edit/slideshow). Priority here mirrors the when{} visual precedence
+    // below. Screen-local handlers (editor discard-confirm, sheets, dialogs,
+    // preview overlay) register later and still win over this one.
+    val backEnabled = ctrl.slideshowItems != null || ctrl.markupItem != null || ctrl.cleanupItem != null ||
+        ctrl.splashItem != null || ctrl.skyItem != null || ctrl.hueItem != null || ctrl.smartCropItem != null ||
+        ctrl.parallaxItem != null || ctrl.textItem != null || ctrl.videoEditItem != null || ctrl.collageItems != null ||
+        ctrl.memoryEditItems != null || (ctrl.editingItem == null && ctrl.viewerItems != null) ||
+        (ctrl.viewerItems == null && ctrl.detailActive) ||
+        (ctrl.showSettings && ctrl.viewerItems == null && !ctrl.detailActive)
+    BackHandler(enabled = backEnabled) {
+        when {
+            ctrl.slideshowItems != null -> ctrl.stopSlideshow()
+            ctrl.markupItem != null -> ctrl.markupItem = null
+            ctrl.cleanupItem != null -> ctrl.cleanupItem = null
+            ctrl.splashItem != null -> ctrl.splashItem = null
+            ctrl.skyItem != null -> ctrl.skyItem = null
+            ctrl.hueItem != null -> ctrl.hueItem = null
+            ctrl.smartCropItem != null -> ctrl.smartCropItem = null
+            ctrl.parallaxItem != null -> ctrl.parallaxItem = null
+            ctrl.textItem != null -> ctrl.textItem = null
+            ctrl.videoEditItem != null -> ctrl.videoEditItem = null
+            ctrl.collageItems != null -> ctrl.collageItems = null
+            ctrl.memoryEditItems != null -> ctrl.memoryEditItems = null
+            ctrl.viewerItems != null -> ctrl.requestCloseViewer++
+            ctrl.detailActive -> ctrl.closeDetail()
+            ctrl.showSettings -> ctrl.showSettings = false
+        }
+    }
 
     val palette = LocalIosPalette.current
     var lastViewerItems by remember { mutableStateOf<List<MediaItem>?>(null) }
@@ -1078,11 +1102,13 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
 fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeState: HazeState? = null) {
     val palette = LocalIosPalette.current
     val haptic = LocalHapticFeedback.current
+    // Backdrop blur re-renders every scroll frame; smaller radius on low-RAM devices.
+    val tabBlurR = if (isLowRamDevice(ctrl.appCtx)) 10.dp else 16.dp
     @Composable fun DarkCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, active: Boolean, onClick: () -> Unit) {
         Box(
             Modifier.size(50.dp).clip(CircleShape)
                 .then(
-                    if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 24.dp; this.backgroundColor = Color(0xFF17171C).copy(alpha = 0.72f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                    if (hazeState != null && !ctrl.libraryScrolling) Modifier.hazeEffect(hazeState) { this.blurRadius = tabBlurR; this.backgroundColor = Color(0xFF17171C).copy(alpha = 0.72f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
                     else Modifier.background(Color(0xFF17171C).copy(alpha = 0.78f))
                 )
                 .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
@@ -1106,7 +1132,7 @@ fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeS
             Box(
                 Modifier.clip(RoundedCornerShape(50))
                     .then(
-                        if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 24.dp; this.backgroundColor = Color(0xFF17171C).copy(alpha = 0.72f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                        if (hazeState != null && !ctrl.libraryScrolling) Modifier.hazeEffect(hazeState) { this.blurRadius = tabBlurR; this.backgroundColor = Color(0xFF17171C).copy(alpha = 0.72f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
                         else Modifier.background(Color(0xFF17171C).copy(alpha = 0.78f))
                     )
                     .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
@@ -1157,7 +1183,7 @@ fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeS
             Box(
                 Modifier.shadow(10.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
                     .then(
-                        if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 22.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.85f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                        if (hazeState != null && !ctrl.libraryScrolling) Modifier.hazeEffect(hazeState) { this.blurRadius = tabBlurR; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.85f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
                         else Modifier.background(palette.surfaceElevated.copy(alpha = 0.92f))
                     )
                     .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(50))
@@ -1199,7 +1225,7 @@ fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeS
             Box(
                 Modifier.size(54.dp).shadow(10.dp, CircleShape).clip(CircleShape)
                     .then(
-                        if (hazeState != null) Modifier.hazeEffect(hazeState) { this.blurRadius = 22.dp; this.backgroundColor = if (searchActive) palette.blue.copy(alpha = 0.45f) else palette.surfaceElevated.copy(alpha = 0.85f) } else Modifier.background(if (searchActive) palette.blue.copy(alpha = 0.18f) else palette.surfaceElevated.copy(alpha = 0.92f))
+                        if (hazeState != null && !ctrl.libraryScrolling) Modifier.hazeEffect(hazeState) { this.blurRadius = tabBlurR; this.backgroundColor = if (searchActive) palette.blue.copy(alpha = 0.45f) else palette.surfaceElevated.copy(alpha = 0.85f) } else Modifier.background(if (searchActive) palette.blue.copy(alpha = 0.18f) else palette.surfaceElevated.copy(alpha = 0.92f))
                     )
                     .border(1.dp, palette.glassBorderHighlight, CircleShape)
                     .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ctrl.tab = "Search" },

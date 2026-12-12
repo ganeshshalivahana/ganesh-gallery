@@ -279,11 +279,12 @@ fun ViewerScreen(ctrl: GalleryController, sourceItems: List<MediaItem>) {
     }
 
     val viewerHaze = remember { HazeState() }
+    val viewerBlurR = if (isLowRamDevice(ctx)) 10.dp else 14.dp
     // frosted glass circle for the viewer chrome (image 1) — real backdrop blur
     @Composable fun ViewerGlassCircle(onClick: () -> Unit, size: Dp = 54.dp, content: @Composable BoxScope.() -> Unit) {
         Box(
             Modifier.size(size).shadow(8.dp, CircleShape).clip(CircleShape)
-                .hazeEffect(viewerHaze) { this.blurRadius = 20.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.88f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                .then(if (!pagerState.isScrollInProgress) Modifier.hazeEffect(viewerHaze) { this.blurRadius = viewerBlurR; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.88f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) } else Modifier.background(palette.surfaceElevated.copy(alpha = 0.92f)))
                 .border(1.dp, palette.glassBorderHighlight, CircleShape)
                 .clickable { onClick() },
             contentAlignment = Alignment.Center, content = content
@@ -337,7 +338,7 @@ fun ViewerScreen(ctrl: GalleryController, sourceItems: List<MediaItem>) {
                 Spacer(Modifier.weight(1f))
                 Box(
                     Modifier.shadow(8.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
-                        .hazeEffect(viewerHaze) { this.blurRadius = 20.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.85f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                        .then(if (!pagerState.isScrollInProgress) Modifier.hazeEffect(viewerHaze) { this.blurRadius = viewerBlurR; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.85f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) } else Modifier.background(palette.surfaceElevated.copy(alpha = 0.92f)))
                         .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(50))
                         .padding(horizontal = 20.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center
@@ -423,7 +424,7 @@ fun ViewerScreen(ctrl: GalleryController, sourceItems: List<MediaItem>) {
                     Spacer(Modifier.weight(1f))
                     Row(
                         Modifier.shadow(8.dp, RoundedCornerShape(50)).clip(RoundedCornerShape(50))
-                            .hazeEffect(viewerHaze) { this.blurRadius = 20.dp; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.88f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) }
+                            .then(if (!pagerState.isScrollInProgress) Modifier.hazeEffect(viewerHaze) { this.blurRadius = viewerBlurR; this.backgroundColor = palette.surfaceElevated.copy(alpha = 0.88f); this.tints = listOf(dev.chrisbanes.haze.HazeTint(this.backgroundColor)) } else Modifier.background(palette.surfaceElevated.copy(alpha = 0.92f)))
                             .border(1.dp, palette.glassBorderHighlight, RoundedCornerShape(50))
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -578,7 +579,21 @@ fun ZoomablePage(
     val palette = LocalIosPalette.current
     var bitmap by remember(item.key) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(item.key) {
-        if (!item.isVideo) bitmap = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 2048) }
+        if (!item.isVideo) bitmap = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+    }
+    // Ambient glow source: a tiny downscaled copy (bilinear upscale reads as blur)
+    // instead of a live Modifier.blur pass on the full-size bitmap every frame.
+    val ambientBmp by produceState<Bitmap?>(null, bitmap, isCurrent) {
+        val b = bitmap
+        if (b != null && isCurrent) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    val aw = 48
+                    val ah = (48f * b.height / b.width).toInt().coerceIn(8, 256)
+                    Bitmap.createScaledBitmap(b, aw, ah, true)
+                } catch (_: Exception) { null }
+            }
+        }
     }
     var scale by remember(item.key) { mutableFloatStateOf(1f) }
     var offsetX by remember(item.key) { mutableFloatStateOf(0f) }
@@ -615,14 +630,14 @@ fun ZoomablePage(
             }
         } else {
             val bmp = bitmap
-            // Ambient glow: the photo itself, blurred and darkened, fills the frame
-            // behind the letterboxed image (no-op blur below API 31, still darkened).
-            if (bmp != null) {
+            // Ambient glow: a tiny downscaled copy of the photo fills the frame
+            // behind the letterboxed image (upscale blur, no per-frame GPU blur).
+            val ambient = ambientBmp
+            if (ambient != null && isCurrent) {
                 Image(
-                    bitmap = bmp.asImageBitmap(), contentDescription = null,
+                    bitmap = ambient.asImageBitmap(), contentDescription = null,
                     modifier = Modifier.fillMaxSize()
-                        .graphicsLayer { alpha = 0.55f; scaleX = 1.15f; scaleY = 1.15f }
-                        .then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(64.dp) else Modifier),
+                        .graphicsLayer { alpha = 0.55f; scaleX = 1.15f; scaleY = 1.15f },
                     contentScale = ContentScale.Crop
                 )
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
@@ -845,7 +860,8 @@ fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Un
     val palette = LocalIosPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var caption by remember(item.key) { mutableStateOf(GalleryStore.caption(ctx, item.key)) }
+    var savedCaption by remember(item.key) { mutableStateOf(GalleryStore.caption(ctx, item.key)) }
+    var caption by remember(item.key) { mutableStateOf(savedCaption) }
     val exif by produceState<PhotoRepository.ExifInfo?>(null, item.key) {
         value = withContext(Dispatchers.IO) { PhotoRepository.exifInfo(ctx, item) }
     }
@@ -884,10 +900,10 @@ fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Un
             Text("Caption", color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             GlassTextField(caption, { caption = it }, "Add a caption…", Modifier.fillMaxWidth(), singleLine = false)
-            if (caption != GalleryStore.caption(ctx, item.key)) {
+            if (caption != savedCaption) {
                 Spacer(Modifier.height(8.dp))
                 LiquidGlassPillButton(onClick = {
-                    GalleryStore.setCaption(ctx, item.key, caption); toast(ctx, "Caption saved")
+                    GalleryStore.setCaption(ctx, item.key, caption); savedCaption = caption; toast(ctx, "Caption saved")
                 }, tintColor = palette.blue) { Text("Save Caption", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
             }
             Spacer(Modifier.height(16.dp))
@@ -1890,9 +1906,12 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
         saving = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                // Full-resolution save: re-decode up to 4096px for the export instead of
-                // saving the 1600px preview bitmap (falls back to the preview if it fails).
-                val full = PhotoRepository.loadBitmap(ctx, item, 4096) ?: s
+              try {
+                // Full-resolution save: re-decode up to 4096px (2048px on low-RAM devices)
+                // for the export instead of saving the 1600px preview bitmap. On OOM the
+                // preview bitmap is used instead of crashing (OOM is an Error, not an
+                // Exception, so it needs this dedicated catch).
+                val full = PhotoRepository.loadBitmap(ctx, item, if (isLowRamDevice(ctx)) 2048 else 4096) ?: s
                 val selective = selectiveRegion != "Off"
                 var edited = applyEdits(
                     full, rotationSteps, flipH, flipV, straighten,
@@ -1914,6 +1933,12 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                     else applyPortraitBlur(edited, portraitDepth, faceCenter.first, faceCenter.second)
                 }
                 PhotoRepository.saveBitmapCopy(ctx, edited, item.baseName)
+              } catch (_: OutOfMemoryError) {
+                try {
+                    val edited = applyEdits(s, rotationSteps, flipH, flipV, straighten, effBrightness, effContrast, effSaturation, filter, cropAspect, filterAmount, grainAmount, vignetteAmount, uprightH, uprightV)
+                    PhotoRepository.saveBitmapCopy(ctx, edited, item.baseName)
+                } catch (_: Exception) { null }
+              } catch (_: Exception) { null }
             }
             saving = false
             if (result != null) {

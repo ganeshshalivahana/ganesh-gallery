@@ -991,6 +991,10 @@ object PhotoRepository {
     }
 }
 
+/** True on low-RAM devices (typically ≤2GB): used to cap bitmap sizes and backdrop-blur radii. */
+fun isLowRamDevice(ctx: Context): Boolean =
+    (ctx.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)
+
 // ---------------------------------------------------------------- thumbnails cache
 
 object ThumbCache {

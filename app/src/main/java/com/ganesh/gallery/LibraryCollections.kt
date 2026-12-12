@@ -552,6 +552,7 @@ fun LibraryScreen(ctrl: GalleryController) {
                 MediaGrid(
                     items = items, columns = cols, grouping = ctrl.grouping, showHeaders = ctrl.grouping != "All",
                     ratings = ctrl.ratings, collapseBursts = true,
+                    onScrollingChanged = { ctrl.libraryScrolling = it },
                     selectionMode = selectionMode, selected = selected, liveKeys = liveKeys,
                     listState = listState, showScrubber = true,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -1287,7 +1288,10 @@ fun CollectionsScreen(ctrl: GalleryController) {
     val palette = LocalIosPalette.current
     val ctx = LocalContext.current
     val visible = ctrl.visibleItems()
-    val memories = remember(visible, ctrl.favVersion) { computeMemories(ctrl, visible) }
+    // Off the main thread: computeMemories does multiple Calendar-heavy passes over the library.
+    val memories by produceState<List<MemoryCard>>(emptyList(), visible, ctrl.favVersion) {
+        value = withContext(Dispatchers.IO) { computeMemories(ctrl, visible) }
+    }
     val trips = remember(visible) { computeTrips(visible) }
     val places = ctrl.places
     val favItems = remember(visible, ctrl.favVersion) { visible.filter { ctrl.isFav(it) } }
@@ -1296,12 +1300,14 @@ fun CollectionsScreen(ctrl: GalleryController) {
         val cutoff = System.currentTimeMillis() - 30L * 86400000L
         visible.filter { it.isScreenshot && it.dateTakenMs < cutoff }
     }
-    val onThisDayItems = remember(visible) {
-        val now = Calendar.getInstance()
-        visible.filter {
-            val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }
-            c.get(Calendar.MONTH) == now.get(Calendar.MONTH) && c.get(Calendar.DAY_OF_MONTH) == now.get(Calendar.DAY_OF_MONTH) &&
-                c.get(Calendar.YEAR) < now.get(Calendar.YEAR)
+    val onThisDayItems by produceState<List<MediaItem>>(emptyList(), visible) {
+        value = withContext(Dispatchers.IO) {
+            val now = Calendar.getInstance()
+            visible.filter {
+                val c = Calendar.getInstance().apply { timeInMillis = it.dateTakenMs }
+                c.get(Calendar.MONTH) == now.get(Calendar.MONTH) && c.get(Calendar.DAY_OF_MONTH) == now.get(Calendar.DAY_OF_MONTH) &&
+                    c.get(Calendar.YEAR) < now.get(Calendar.YEAR)
+            }
         }
     }
     val peopleKeys = remember(ctrl.people) { ctrl.people.flatMap { p -> p.items.map { it.key } }.toSet() }

@@ -149,15 +149,17 @@ fun ColorSplashScreen(ctrl: GalleryController, item: MediaItem) {
     var inverse by remember(item.key) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val splashBmp by produceState<Bitmap?>(null, item.key, inverse) {
-        val s = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
-        if (s != null) {
-            value = withContext(Dispatchers.IO) {
-                val fg = AiVision.segmentSubject(ctx, item)
-                val m = if (fg != null) subjectMaskFromFg(s, fg) else radialMask(s, 0.5f, 0.45f, 0.62f)
-                val gray = applyEdits(s, 0, false, false, 0f, 0, 0, 0, "Mono", "Free")
-                if (inverse) compositeMasked(gray, s, m) else compositeMasked(s, gray, m)
+        try {
+            val s = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+            if (s != null) {
+                value = withContext(Dispatchers.IO) {
+                    val fg = AiVision.segmentSubject(ctx, item)
+                    val m = if (fg != null) subjectMaskFromFg(s, fg) else radialMask(s, 0.5f, 0.45f, 0.62f)
+                    val gray = applyEdits(s, 0, false, false, 0f, 0, 0, 0, "Mono", "Free")
+                    if (inverse) compositeMasked(gray, s, m) else compositeMasked(s, gray, m)
+                }
             }
-        }
+        } catch (_: Exception) { value = null }
     }
     Column(Modifier.fillMaxSize().background(palette.background)) {
         ToolTopBar("COLOR SPLASH", onCancel = { ctrl.splashItem = null }, onDone = {
@@ -208,15 +210,17 @@ fun SkyReplaceScreen(ctrl: GalleryController, item: MediaItem) {
     )
     var presetIndex by remember(item.key) { mutableIntStateOf(0) }
     val skyBmp by produceState<Bitmap?>(null, item.key, presetIndex) {
-        val s = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
-        if (s != null) {
-            value = withContext(Dispatchers.IO) {
-                val fg = AiVision.segmentSubject(ctx, item)
-                val mask = if (fg != null) skyMaskFromSubject(s, fg) else buildSkyMask(s)
-                val sky = gradientSkyBitmap(s.width, s.height, presets[presetIndex].second)
-                compositeMasked(sky, s, mask)
+        try {
+            val s = withContext(Dispatchers.IO) { PhotoRepository.loadBitmap(ctx, item, 1600) }
+            if (s != null) {
+                value = withContext(Dispatchers.IO) {
+                    val fg = AiVision.segmentSubject(ctx, item)
+                    val mask = if (fg != null) skyMaskFromSubject(s, fg) else buildSkyMask(s)
+                    val sky = gradientSkyBitmap(s.width, s.height, presets[presetIndex].second)
+                    compositeMasked(sky, s, mask)
+                }
             }
-        }
+        } catch (_: Exception) { value = null }
     }
     Column(Modifier.fillMaxSize().background(palette.background)) {
         ToolTopBar("REPLACE SKY", onCancel = { ctrl.skyItem = null }, onDone = {
@@ -423,7 +427,9 @@ fun HueShiftScreen(ctrl: GalleryController, item: MediaItem) {
     val preview by produceState<Bitmap?>(null, srcLo, pickedHue, (shift / 5f).roundToInt()) {
         val s = srcLo; val hue = pickedHue
         if (s != null && hue != null) {
-            value = withContext(Dispatchers.IO) { hueShiftBitmap(s, hue, shift) }
+            value = withContext(Dispatchers.IO) {
+                try { hueShiftBitmap(s, hue, shift) } catch (_: Exception) { null }
+            }
         }
     }
     Column(Modifier.fillMaxSize().background(palette.background)) {
@@ -497,6 +503,7 @@ fun ParallaxScreen(ctrl: GalleryController, item: MediaItem) {
     var exportProgress by remember { mutableFloatStateOf(-1f) }
     var exportCancelled by remember { mutableStateOf(false) }
     val layers by produceState<Pair<Bitmap, Bitmap>?>(null, item.key) {
+      try {
         value = withContext(Dispatchers.IO) {
             val s = PhotoRepository.loadBitmap(ctx, item, 1280) ?: return@withContext null
             val fg = AiVision.segmentSubject(ctx, item)
@@ -515,6 +522,7 @@ fun ParallaxScreen(ctrl: GalleryController, item: MediaItem) {
             } else s
             bg to fgLayer
         }
+      } catch (_: Exception) { value = null }
     }
     val phase = remember(item.key) { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(item.key) {

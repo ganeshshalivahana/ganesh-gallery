@@ -82,7 +82,9 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
     val palette = LocalIosPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val client = remember { Nearby.getConnectionsClient(ctx.applicationContext) }
+    val client = remember {
+        try { Nearby.getConnectionsClient(ctx.applicationContext) } catch (_: Exception) { null }
+    }
     var status by remember { mutableStateOf("Looking for nearby devices…") }
     val endpoints = remember { mutableStateListOf<Pair<String, String>>() }
     var connectedId by remember { mutableStateOf<String?>(null) }
@@ -122,6 +124,10 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
     }
 
     fun sendAllFiles(endpointId: String) {
+        val c = client ?: run {
+            status = "Nearby unavailable on this device (Google Play services required)"
+            return
+        }
         scope.launch {
             status = "Connected — sending ${items.size} photo(s)…"
             withContext(Dispatchers.IO) {
@@ -131,7 +137,7 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
                     try {
                         val payload = Payload.fromFile(file)
                         payload.setFileName(file.name)
-                        client.sendPayload(endpointId, payload)
+                        c.sendPayload(endpointId, payload)
                     } catch (_: Exception) {}
                 }
             }
@@ -142,13 +148,13 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
         object : ConnectionLifecycleCallback() {
             override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
                 status = "Accepting connection…"
-                client.acceptConnection(endpointId, payloadCallback)
-                    .addOnSuccessListener {
+                client?.acceptConnection(endpointId, payloadCallback)
+                    ?.addOnSuccessListener {
                         connectedId = endpointId
                         status = "Connected"
                         if (!info.isIncomingConnection) sendAllFiles(endpointId)
                     }
-                    .addOnFailureListener { status = "Connection failed" }
+                    ?.addOnFailureListener { status = "Connection failed" }
             }
             override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
                 if (result.status.isSuccess) {
@@ -180,9 +186,13 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
     }
 
     fun startAdvertisingAndDiscovery() {
+        val c = client ?: run {
+            status = "Nearby unavailable on this device (Google Play services required)"
+            return
+        }
         val serviceId = ctx.packageName
         try {
-            client.startAdvertising(
+            c.startAdvertising(
                 "Ganesh Gallery", serviceId, lifecycleCallback,
                 AdvertisingOptions(Strategy.P2P_CLUSTER)
             ).addOnSuccessListener { status = "Looking for nearby devices…" }
@@ -191,7 +201,7 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
             status = "Couldn't start Nearby (permissions or radio off?)"
         }
         try {
-            client.startDiscovery(
+            c.startDiscovery(
                 serviceId, discoveryCallback,
                 DiscoveryOptions(Strategy.P2P_CLUSTER)
             ).addOnFailureListener { /* advertising-only still works for incoming */ }
@@ -205,14 +215,16 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
-            try { client.stopAllEndpoints() } catch (_: Exception) {}
-            try { client.stopAdvertising() } catch (_: Exception) {}
-            try { client.stopDiscovery() } catch (_: Exception) {}
+            try { client?.stopAllEndpoints() } catch (_: Exception) {}
+            try { client?.stopAdvertising() } catch (_: Exception) {}
+            try { client?.stopDiscovery() } catch (_: Exception) {}
         }
     }
 
     LaunchedEffect(Unit) {
-        if (NearbyShare.hasPermissions(ctx)) startAdvertisingAndDiscovery()
+        if (client == null) {
+            status = "Nearby unavailable on this device (Google Play services required)"
+        } else if (NearbyShare.hasPermissions(ctx)) startAdvertisingAndDiscovery()
         else permLauncher.launch(NearbyShare.requiredPermissions())
     }
 
@@ -236,8 +248,8 @@ fun NearbyShareDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
                         if (connectedId == null) {
                             status = "Connecting to $name…"
-                            client.requestConnection("Ganesh Gallery", id, lifecycleCallback)
-                                .addOnFailureListener { status = "Couldn't connect to $name" }
+                            client?.requestConnection("Ganesh Gallery", id, lifecycleCallback)
+                                ?.addOnFailureListener { status = "Couldn't connect to $name" }
                         }
                     }.padding(vertical = 12.dp, horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically

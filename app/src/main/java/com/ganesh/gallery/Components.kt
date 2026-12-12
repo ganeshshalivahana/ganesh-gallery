@@ -164,7 +164,8 @@ fun MediaGrid(
     topContent: (@Composable () -> Unit)? = null,
     emptyContent: (@Composable () -> Unit)? = null,
     onTap: (MediaItem) -> Unit,
-    onLongPress: (MediaItem) -> Unit = {}
+    onLongPress: (MediaItem) -> Unit = {},
+    onScrollingChanged: ((Boolean) -> Unit)? = null
 ) {
     val palette = LocalIosPalette.current
     // plain map (not snapshot state): written from layout callbacks on every
@@ -248,7 +249,10 @@ fun MediaGrid(
         }
     }
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { isScrolling = it }
+        snapshotFlow { listState.isScrollInProgress }.collect {
+            isScrolling = it
+            onScrollingChanged?.invoke(it)
+        }
     }
 
     Box(modifier.fillMaxSize()) {

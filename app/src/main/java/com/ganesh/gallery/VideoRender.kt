@@ -33,6 +33,39 @@ object VideoRender {
 
     private fun align16(v: Int): Int = (v + 15) / 16 * 16
 
+    /** NV12 (semi-planar packed UV) conversion — what most hardware encoders actually negotiate. */
+    fun bitmapToNv12(src: Bitmap, stride: Int, sliceHeight: Int): ByteArray {
+        val w = src.width; val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val ySize = stride * sliceHeight
+        val uvSize = stride * (sliceHeight / 2)
+        val out = ByteArray(ySize + uvSize)
+        fun clamp(v: Int) = v.coerceIn(0, 255)
+        for (y in 0 until h) {
+            val rowOff = y * w
+            val yOff = y * stride
+            for (x in 0 until w) {
+                val c = pixels[rowOff + x]
+                val r = android.graphics.Color.red(c); val g = android.graphics.Color.green(c); val b = android.graphics.Color.blue(c)
+                out[yOff + x] = clamp(((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).toByte()
+            }
+        }
+        val uvW = w / 2; val uvH = h / 2; val uvBase = ySize
+        for (y in 0 until uvH) {
+            for (x in 0 until uvW) {
+                val c = pixels[(y * 2) * w + x * 2]
+                val r = android.graphics.Color.red(c); val g = android.graphics.Color.green(c); val b = android.graphics.Color.blue(c)
+                val u = clamp(((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128)
+                val v = clamp(((112 * r - 94 * g - 18 * b + 128) shr 8) + 128)
+                val idx = uvBase + y * stride + x * 2
+                out[idx] = u.toByte()
+                out[idx + 1] = v.toByte()
+            }
+        }
+        return out
+    }
+
     /** Convert a bitmap to packed YUV420 planar (with stride/slice padding) for the encoder. */
     fun bitmapToYuv420(src: Bitmap, stride: Int, sliceHeight: Int): ByteArray {
         val w = src.width; val h = src.height
@@ -119,8 +152,18 @@ object VideoRender {
         ): Uri? {
             if (totalFrames <= 0) return null
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            // Probe what the encoder actually supports: many hardware encoders ignore a
+            // Planar request and negotiate semi-planar, making planar input render green.
+            val supportedFormats = try {
+                codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).colorFormats.toList()
+            } catch (_: Exception) { emptyList() }
+            val useNv12 = supportedFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420PackedSemiPlanar)
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar)
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    if (useNv12) MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420PackedSemiPlanar
+                    else MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                )
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
@@ -251,7 +294,7 @@ object VideoRender {
                     if (isCancelled()) return null
                     val bmp = frameAt(i) ?: lastGood ?: continue
                     lastGood = bmp
-                    val yuv = bitmapToYuv420(bmp, stride, sliceHeight)
+                    val yuv = if (useNv12) bitmapToNv12(bmp, stride, sliceHeight) else bitmapToYuv420(bmp, stride, sliceHeight)
                     var inputIdx = codec.dequeueInputBuffer(10_000)
                     var attempts = 0
                     while (inputIdx < 0 && attempts++ < 50) {
