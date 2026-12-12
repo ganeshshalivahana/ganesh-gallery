@@ -8,7 +8,7 @@ Package: `com.ganesh.gallery`  •  App name on the launcher: **Photos**
 
 ## Install (ready-made APK)
 
-Download `Ganesh-Gallery.apk` from the [v1.0 release](../../releases),
+Download `Ganesh-Gallery.apk` from the [v1.1 release](../../releases/tag/v1.1),
 allow "install unknown apps" for your browser/file manager, and open the APK.
 The release build is signed with a personal certificate (sideload-only).
 
