@@ -60,6 +60,81 @@ object AiVision {
     /** One-shot Visual Look Up for the Info sheet: labels for a single bitmap. */
     suspend fun lookUp(ctx: Context, item: MediaItem): List<String> = labelsFor(ctx, item)
 
+    data class FaceInfo(
+        val left: Float, val top: Float, val right: Float, val bottom: Float,
+        val smiling: Float, val leftEyeOpen: Float, val rightEyeOpen: Float
+    ) {
+        val quality: Float get() = ((leftEyeOpen + rightEyeOpen) / 2f) * 0.7f + smiling * 0.3f
+    }
+
+    /** ML Kit face detection with classification; empty when Play services/model unavailable. */
+    suspend fun facesForBitmap(bmp: Bitmap): List<FaceInfo> {
+        val client = try {
+            com.google.mlkit.vision.face.FaceDetection.getClient(
+                com.google.mlkit.vision.face.FaceDetectorOptions.Builder()
+                    .setPerformanceMode(com.google.mlkit.vision.face.FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setClassificationMode(com.google.mlkit.vision.face.FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                    .setMinFaceSize(0.12f)
+                    .build()
+            )
+        } catch (_: Exception) { return emptyList() }
+        return try {
+            val image = InputImage.fromBitmap(bmp, 0)
+            val faces = withTimeoutOrNull(10_000) {
+                suspendCancellableCoroutine<List<com.google.mlkit.vision.face.Face>> { cont ->
+                    client.process(image)
+                        .addOnSuccessListener { r -> if (cont.isActive) cont.resume(r) }
+                        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+                }
+            } ?: return emptyList()
+            faces.mapNotNull { f ->
+                val b = f.boundingBox ?: return@mapNotNull null
+                FaceInfo(
+                    left = (b.left.toFloat() / bmp.width).coerceIn(0f, 1f),
+                    top = (b.top.toFloat() / bmp.height).coerceIn(0f, 1f),
+                    right = (b.right.toFloat() / bmp.width).coerceIn(0f, 1f),
+                    bottom = (b.bottom.toFloat() / bmp.height).coerceIn(0f, 1f),
+                    smiling = f.smilingProbability ?: 0.5f,
+                    leftEyeOpen = f.leftEyeOpenProbability ?: 0.5f,
+                    rightEyeOpen = f.rightEyeOpenProbability ?: 0.5f
+                )
+            }
+        } catch (_: Exception) { emptyList() } finally {
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun facesFor(ctx: Context, item: MediaItem): List<FaceInfo> {
+        val bmp = PhotoRepository.loadBitmap(ctx, item, 900) ?: return emptyList()
+        return facesForBitmap(bmp)
+    }
+
+    /** Privacy share: heavily pixelate every detected face region. Returns src unchanged if none found. */
+    suspend fun blurFacesBitmap(src: Bitmap): Bitmap {
+        val faces = facesForBitmap(src)
+        if (faces.isEmpty()) return src
+        val out = src.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint().apply { isFilterBitmap = true }
+        for (f in faces) {
+            val padX = (f.right - f.left) * 0.12f; val padY = (f.bottom - f.top) * 0.12f
+            val l = ((f.left - padX) * src.width).toInt().coerceIn(0, src.width - 1)
+            val t = ((f.top - padY) * src.height).toInt().coerceIn(0, src.height - 1)
+            val r = ((f.right + padX) * src.width).toInt().coerceIn(l + 1, src.width)
+            val tp = ((f.bottom + padY) * src.height).toInt().coerceIn(t + 1, src.height)
+            val w = r - l; val h = tp - t
+            if (w < 8 || h < 8) continue
+            try {
+                val crop = Bitmap.createBitmap(src, l, t, w, h)
+                val tw = maxOf(1, w / 14); val th = maxOf(1, h / 14)
+                val tiny = Bitmap.createScaledBitmap(crop, tw, th, true)
+                val back = Bitmap.createScaledBitmap(tiny, w, h, false)
+                canvas.drawBitmap(back, l.toFloat(), t.toFloat(), paint)
+            } catch (_: Exception) {}
+        }
+        return out
+    }
+
    data class Detected(val label: String, val confidence: Float, val left: Float, val top: Float, val right: Float, val bottom: Float)
 
     /** Object detection with bounding boxes (normalized 0..1), for Visual Look Up. */

@@ -54,6 +54,46 @@ class BugsRegressionTest {
     }
 
     @Test
+    fun webDavTargetUrl_joinsAndEncodes() {
+        assertEquals(
+            "https://nas.local/dav/GaneshGallery/my%20photo.jpg",
+            WebDavBackup.targetUrl("https://nas.local/dav/", "my photo.jpg")
+        )
+        assertEquals(
+            "https://nas.local/dav/GaneshGallery/a.jpg",
+            WebDavBackup.targetUrl("https://nas.local/dav", "a.jpg")
+        )
+        assertEquals("https://nas.local/dav/GaneshGallery", WebDavBackup.folderUrl("https://nas.local/dav///"))
+    }
+
+    @Test
+    fun warpRamp_endpointsAndMonotonic() {
+        assertEquals(0f, VideoRender.warpRamp(0f), 0.001f)
+        assertEquals(1f, VideoRender.warpRamp(1f), 0.001f)
+        var prev = -1f
+        for (i in 0..20) {
+            val v = VideoRender.warpRamp(i / 20f)
+            assertTrue("not monotonic at $i", v >= prev)
+            prev = v
+        }
+        // slow start: halfway through time, less than halfway through the clip
+        assertTrue(VideoRender.warpRamp(0.5f) < 0.5f)
+    }
+
+    @Test
+    fun blendMatrixWithIdentity_amounts() {
+        // literal matrix (android.graphics.ColorMatrix is not available in unit tests)
+        val m = floatArrayOf(1.2f, 0.1f, 0f, 0f, 10f, 0f, 0.9f, 0f, 0f, 5f, 0f, 0f, 1.1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)
+        val full = blendMatrixWithIdentity(m, 1f)
+        assertEquals(m[0], full[0], 0.0001f)
+        val none = blendMatrixWithIdentity(m, 0f)
+        assertEquals(1f, none[0], 0.0001f)
+        assertEquals(0f, none[1], 0.0001f)
+        val half = blendMatrixWithIdentity(m, 0.5f)
+        assertEquals((m[0] + 1f) / 2f, half[0], 0.0001f)
+    }
+
+    @Test
     fun parseExifDate_validAndInvalid() {
         assertTrue(PhotoRepository.parseExifDate("2026:01:02 03:04:05") > 0L)
         assertEquals(0L, PhotoRepository.parseExifDate("not a date"))

@@ -157,6 +157,8 @@ fun MediaGrid(
     liveKeys: Set<String> = emptySet(),
     onHeroTap: ((MediaItem, androidx.compose.ui.geometry.Rect?) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
+    ratings: Map<String, Pair<Int, Int>> = emptyMap(),
+    collapseBursts: Boolean = false,
     showScrubber: Boolean = false,
     topContent: (@Composable () -> Unit)? = null,
     emptyContent: (@Composable () -> Unit)? = null,
@@ -171,16 +173,32 @@ fun MediaGrid(
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { emptyContent() }
         return
     }
+    // Burst stacks: collapse each burst to its largest member (badge shows the count);
+    // tapping still opens the full uncropped list in the viewer.
+    val collapsed = remember(items, collapseBursts) {
+        if (!collapseBursts) items to emptyMap<String, Int>()
+        else {
+            val groups = DuplicateFinder.bursts(items)
+            val counts = groups.associate { g -> g.maxByOrNull { it.sizeBytes }!!.key to g.size }
+            val hidden = groups.flatMap { g ->
+                val rep = g.maxByOrNull { it.sizeBytes }!!
+                g.filter { it.key != rep.key }
+            }.map { it.key }.toSet()
+            items.filter { it.key !in hidden } to counts
+        }
+    }
+    val displayItems = collapsed.first
+    val burstCounts = collapsed.second
     // build rows: headers + chunked item rows (header counts precomputed here,
     // not rescanned per header during composition)
     data class Row(val header: String?, val rowItems: List<MediaItem>?, val sectionLabel: String, val headerCount: Int = 0)
-    val rows = remember(items, columns, grouping, showHeaders) {
+    val rows = remember(displayItems, columns, grouping, showHeaders) {
         val out = mutableListOf<Row>()
         if (!showHeaders) {
-            items.chunked(columns).forEach { out += Row(null, it, "") }
+            displayItems.chunked(columns).forEach { out += Row(null, it, "") }
         } else {
             val sections = linkedMapOf<String, Pair<String, MutableList<MediaItem>>>()
-            for (it in items) {
+            for (it in displayItems) {
                 val (k, label) = sectionKey(it, grouping)
                 val e = sections.getOrPut(k) { label to mutableListOf() }
                 e.second += it
@@ -252,6 +270,9 @@ fun MediaGrid(
                                 selectionMode = selectionMode,
                                 isSelected = item.key in selected,
                                 showLive = item.key in liveKeys || item.isLiveCandidate,
+                                stars = ratings[item.key]?.first ?: 0,
+                                colorLabel = ratings[item.key]?.second ?: -1,
+                                burstCount = burstCounts[item.key] ?: 0,
                                 thumbPx = thumbPx,
                                 modifier = Modifier.weight(1f),
                                 // skip bounds churn while scrolling: rects refresh in the
@@ -327,6 +348,9 @@ fun MediaTile(
     selectionMode: Boolean,
     isSelected: Boolean,
     showLive: Boolean,
+    stars: Int = 0,
+    colorLabel: Int = -1,
+    burstCount: Int = 0,
     modifier: Modifier = Modifier,
     thumbPx: Int = 320,
     onTileBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
@@ -352,6 +376,38 @@ fun MediaTile(
             )
     ) {
         MediaThumb(item, Modifier.fillMaxSize(), requestPx = thumbPx)
+        if (burstCount > 1 && !selectionMode) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.BurstMode, contentDescription = "Burst", tint = Color.White, modifier = Modifier.size(11.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("$burstCount", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (stars > 0 && !selectionMode) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Star, contentDescription = "Rating", tint = Color(0xFFFF9F0A), modifier = Modifier.size(11.dp))
+                    Spacer(Modifier.width(2.dp))
+                    Text("$stars", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        if (colorLabel in 0..4) {
+            val labelColors = listOf(Color(0xFFFF3B30), Color(0xFFFFCC00), Color(0xFF34C759), Color(0xFF0A84FF), Color(0xFFBF5AF2))
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(11.dp).clip(CircleShape)
+                    .background(labelColors[colorLabel])
+                    .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+            )
+        }
         if (isSelected && selectionMode) Box(Modifier.fillMaxSize().background(palette.blue.copy(alpha = 0.28f)))
         if (selectionMode) {
             Box(
@@ -510,6 +566,9 @@ fun PhotoPreviewOverlay(
     item: MediaItem,
     isFav: Boolean,
     companionItem: MediaItem? = null,
+    stars: Int = 0,
+    colorLabel: Int = -1,
+    onSetRating: ((Int, Int) -> Unit)? = null,
     onDismiss: () -> Unit,
     onShare: () -> Unit,
     onFavoriteToggle: () -> Unit,
@@ -619,6 +678,31 @@ fun PhotoPreviewOverlay(
                 }
             }
             Spacer(Modifier.height(14.dp))
+            if (onSetRating != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    for (i in 1..5) {
+                        Icon(
+                            if (i <= stars) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = "$i stars",
+                            tint = if (i <= stars) Color(0xFFFF9F0A) else Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(28.dp).padding(2.dp).clip(CircleShape).clickable {
+                                onSetRating(if (i == stars) 0 else i, colorLabel)
+                            }
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    val labelColors = listOf(Color(0xFFFF3B30), Color(0xFFFFCC00), Color(0xFF34C759), Color(0xFF0A84FF), Color(0xFFBF5AF2))
+                    labelColors.forEachIndexed { idx, cv ->
+                        Box(
+                            Modifier.size(22.dp).clip(CircleShape).background(cv)
+                                .border(if (colorLabel == idx) 2.dp else 0.dp, Color.White, CircleShape)
+                                .clickable { onSetRating(stars, if (colorLabel == idx) -1 else idx) }
+                        )
+                        Spacer(Modifier.width(5.dp))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             Row(
                 Modifier.align(Alignment.CenterHorizontally)
                     .clip(RoundedCornerShape(50))
@@ -778,7 +862,7 @@ fun GlassSearchField(query: String, onQuery: (String) -> Unit, placeholder: Stri
 }
 
 @Composable
-fun GlassTextField(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, singleLine: Boolean = true) {
+fun GlassTextField(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, singleLine: Boolean = true, password: Boolean = false) {
     val palette = LocalIosPalette.current
     Box(
         modifier.clip(RoundedCornerShape(16.dp)).background(palette.surfaceElevated.copy(alpha = 0.75f))
@@ -789,6 +873,7 @@ fun GlassTextField(value: String, onValue: (String) -> Unit, placeholder: String
             value = value, onValueChange = onValue, modifier = Modifier.fillMaxWidth(),
             textStyle = TextStyle(color = palette.textPrimary, fontSize = 16.sp),
             singleLine = singleLine, cursorBrush = SolidColor(palette.blue),
+            visualTransformation = if (password) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
             decorationBox = { inner ->
                 Box {
                     if (value.isEmpty()) Text(placeholder, color = palette.textSecondary, fontSize = 16.sp)
@@ -915,6 +1000,10 @@ fun ShareSheet(
     var included by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
     val shareList = items.filter { it.key in included }
     var includeLocation by remember { mutableStateOf(true) }
+    var blurFaces by remember { mutableStateOf(false) }
+    var stripMetadata by remember { mutableStateOf(false) }
+    val privacyOn = blurFaces && stripMetadata && !includeLocation
+    var nearbyItems by remember { mutableStateOf<List<MediaItem>?>(null) }
     var showOptions by remember { mutableStateOf(false) }
     var hasLocation by remember(items) { mutableStateOf(false) }
     LaunchedEffect(items) {
@@ -939,17 +1028,41 @@ fun ShareSheet(
     }
 
     suspend fun prepare(): List<MediaItem> = withContext(Dispatchers.IO) {
-        if (includeLocation) mediaForSharing(ctx, shareList)
-        else shareList.mapNotNull { item ->
-            when {
-                item.isDemo -> mediaForSharing(ctx, listOf(item)).firstOrNull()
-                item.isVideo -> item
-                else -> {
-                    val bmp = PhotoRepository.loadBitmap(ctx, item, 1600)
-                    val uri = bmp?.let { shareUriFile(ctx, it) }
-                    if (uri != null) item.copy(uri = uri, demoSeed = null) else item
+        val needsReencode = !includeLocation || stripMetadata || blurFaces
+        if (!needsReencode) {
+            mediaForSharing(ctx, shareList)
+        } else {
+            shareList.mapNotNull { item ->
+                when {
+                    item.isDemo -> mediaForSharing(ctx, listOf(item)).firstOrNull()
+                    item.isVideo -> item
+                    else -> {
+                        var bmp = PhotoRepository.loadBitmap(ctx, item, 1600)
+                        if (bmp != null && blurFaces) bmp = AiVision.blurFacesBitmap(bmp)
+                        val uri = bmp?.let { shareUriFile(ctx, it) }
+                        if (uri != null) item.copy(uri = uri, demoSeed = null) else item
+                    }
                 }
             }
+        }
+    }
+
+    @Composable fun PrivacySwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.surface.copy(alpha = 0.7f)).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = palette.textPrimary, fontSize = 15.sp)
+                Text(subtitle, color = palette.textSecondary, fontSize = 12.sp)
+            }
+            androidx.compose.material3.Switch(
+                checked = checked, onCheckedChange = onChange,
+                colors = androidx.compose.material3.SwitchDefaults.colors(
+                    checkedThumbColor = Color.White, checkedTrackColor = palette.green,
+                    uncheckedThumbColor = Color.White, uncheckedTrackColor = palette.switchOffTrack
+                )
+            )
         }
     }
 
@@ -1015,21 +1128,21 @@ fun ShareSheet(
             }
             if (showOptions) {
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.surface.copy(alpha = 0.7f)).padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Include Location", color = palette.textPrimary, fontSize = 15.sp)
-                        Text("Share the photo's GPS location metadata", color = palette.textSecondary, fontSize = 12.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrivacySwitchRow(
+                        "Privacy Mode", "Blur faces, remove location & all metadata", privacyOn
+                    ) { on ->
+                        blurFaces = on; stripMetadata = on; includeLocation = !on
                     }
-                    androidx.compose.material3.Switch(
-                        checked = includeLocation, onCheckedChange = { includeLocation = it },
-                        colors = androidx.compose.material3.SwitchDefaults.colors(
-                            checkedThumbColor = Color.White, checkedTrackColor = palette.green,
-                            uncheckedThumbColor = Color.White, uncheckedTrackColor = palette.switchOffTrack
-                        )
-                    )
+                    PrivacySwitchRow(
+                        "Include Location", "Share the photo's GPS location metadata", includeLocation
+                    ) { includeLocation = it }
+                    PrivacySwitchRow(
+                        "Blur Faces", "Pixelate detected faces before sharing", blurFaces
+                    ) { blurFaces = it }
+                    PrivacySwitchRow(
+                        "Remove All Metadata", "Re-encode photos without EXIF (videos keep theirs)", stripMetadata
+                    ) { stripMetadata = it }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1085,7 +1198,10 @@ fun ShareSheet(
                 }
                 ShareTool(Icons.Filled.GroupAdd, "Add to Shared Album") { onAddSharedAlbum() }
                 ShareTool(Icons.Filled.CreateNewFolder, "Add to Album") { onAddToAlbum() }
-                ShareTool(Icons.Filled.Cast, "AirPlay") { toast(ctx, "No AirPlay devices found") }
+                ShareTool(Icons.Filled.Cast, "Nearby") {
+                    if (shareList.isEmpty()) toast(ctx, "Select at least one photo")
+                    else scope.launch { nearbyItems = prepare() }
+                }
             }
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -1116,6 +1232,9 @@ fun ShareSheet(
             }
             Spacer(Modifier.height(20.dp))
         }
+    }
+    nearbyItems?.let { prepared ->
+        NearbyShareDialog(prepared) { nearbyItems = null }
     }
 }
 

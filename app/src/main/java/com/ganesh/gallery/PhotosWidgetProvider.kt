@@ -33,17 +33,43 @@ class PhotosWidgetProvider : AppWidgetProvider() {
     companion object {
         suspend fun buildViews(context: Context): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_photos)
-            val items = withContext(Dispatchers.IO) {
-                PhotoRepository.loadAll(context).take(4)
+            val allItems = withContext(Dispatchers.IO) { PhotoRepository.loadAll(context) }
+            // Prefer "On This Day" (same month/day, earlier years), fill with recents.
+            val now = java.util.Calendar.getInstance()
+            val month = now.get(java.util.Calendar.MONTH); val day = now.get(java.util.Calendar.DAY_OF_MONTH); val thisYear = now.get(java.util.Calendar.YEAR)
+            val onThisDay = allItems.filter { item ->
+                if (item.isVideo) false else {
+                    val c = java.util.Calendar.getInstance().apply { timeInMillis = item.dateTakenMs }
+                    c.get(java.util.Calendar.MONTH) == month &&
+                        c.get(java.util.Calendar.DAY_OF_MONTH) == day &&
+                        c.get(java.util.Calendar.YEAR) < thisYear
+                }
             }
-            val bitmaps = if (items.isNotEmpty()) {
-                withContext(Dispatchers.IO) { items.map { PhotoRepository.loadThumbnail(context, it, 360) } }
+            val picked = (onThisDay + allItems).distinctBy { it.uri.toString() }.take(4)
+            views.setTextViewText(R.id.widget_label, if (onThisDay.isNotEmpty()) "On This Day" else "Recent photos")
+            val bitmaps = if (picked.isNotEmpty()) {
+                withContext(Dispatchers.IO) { picked.map { PhotoRepository.loadThumbnail(context, it, 360) } }
             } else {
                 (0 until 4).map { SampleArt.bitmap(it, 360) }
             }
             val ids = intArrayOf(R.id.widget_img1, R.id.widget_img2, R.id.widget_img3, R.id.widget_img4)
             bitmaps.forEachIndexed { i, bmp ->
                 if (bmp != null) views.setImageViewBitmap(ids[i], bmp)
+                // Each tile opens exactly that photo in the app (delivered via onNewIntent when running).
+                val item = picked.getOrNull(i)
+                if (item != null) {
+                    val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                        data = item.uri
+                        type = if (item.isVideo) "video/*" else "image/*"
+                        setClass(context, MainActivity::class.java)
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    val pi = PendingIntent.getActivity(
+                        context, 100 + i, openIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    views.setOnClickPendingIntent(ids[i], pi)
+                }
             }
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK

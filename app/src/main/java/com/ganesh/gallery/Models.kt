@@ -19,6 +19,10 @@ import android.util.LruCache
 import android.util.Size
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -56,6 +60,8 @@ data class MediaItem(
 ) {
     val key: String get() = uri.toString()
     val isDemo: Boolean get() = demoSeed != null
+    /** Encrypted-vault item: uri is ganeshvault://photo/<hash>, bytes live only in app-private storage. */
+    val isVault: Boolean get() = uri.scheme == "ganeshvault"
     val baseName: String get() = displayName.substringBeforeLast('.')
     val extension: String get() = displayName.substringAfterLast('.', "").lowercase()
 
@@ -265,6 +271,60 @@ object GalleryStore {
         val s = (prefs(ctx).getStringSet("person_merge", emptySet()) ?: emptySet()).toMutableSet()
         s.removeAll { it.startsWith("$srcId|") }; s += "$srcId|$dstId"
         prefs(ctx).edit().putStringSet("person_merge", s).apply()
+    }
+
+    // ---- star ratings + color labels: "key|stars|color" entries (stars 0..5, color -1 none, 0..4 palette) ----
+    fun ratingsMap(ctx: Context): Map<String, Pair<Int, Int>> =
+        (prefs(ctx).getStringSet("ratings", emptySet()) ?: emptySet()).mapNotNull {
+            val colorPart = it.substringAfterLast('|', "")
+            val starsPart = it.substringBeforeLast('|', "")
+            val i = starsPart.lastIndexOf('|'); if (i < 0) null
+            else starsPart.substring(0, i) to ((starsPart.substring(i + 1).toIntOrNull() ?: 0) to (colorPart.toIntOrNull() ?: -1))
+        }.toMap()
+    fun setRating(ctx: Context, key: String, stars: Int, color: Int) {
+        val s = (prefs(ctx).getStringSet("ratings", emptySet()) ?: emptySet()).toMutableSet()
+        s.removeAll { it.startsWith("$key|") }
+        if (stars in 1..5 || color in 0..4) s += "$key|${stars.coerceIn(0, 5)}|${color.coerceIn(-1, 4)}"
+        prefs(ctx).edit().putStringSet("ratings", s).apply()
+    }
+
+    // ---- encrypted vault index: encoded "key|hash|name|bucket|date|size|w|h|mime" entries ----
+    private fun encField(v: String): String = java.net.URLEncoder.encode(v, "UTF-8")
+    private fun decField(v: String): String = try { java.net.URLDecoder.decode(v, "UTF-8") } catch (_: Exception) { v }
+    fun vaultEntries(ctx: Context): List<VaultEntry> =
+        (prefs(ctx).getStringSet("vault", emptySet()) ?: emptySet()).mapNotNull { raw ->
+            val p = raw.split('|'); if (p.size != 9) null
+            else VaultEntry(
+                key = decField(p[0]), hash = p[1], displayName = decField(p[2]), bucket = decField(p[3]),
+                dateTakenMs = p[4].toLongOrNull() ?: 0L, sizeBytes = p[5].toLongOrNull() ?: 0L,
+                width = p[6].toIntOrNull() ?: 0, height = p[7].toIntOrNull() ?: 0, mimeType = decField(p[8])
+            )
+        }
+    fun addVaultEntry(ctx: Context, e: VaultEntry) {
+        val s = (prefs(ctx).getStringSet("vault", emptySet()) ?: emptySet()).toMutableSet()
+        s.removeAll { it.startsWith(encField(e.key) + "|") }
+        s += listOf(e.key, e.hash, e.displayName, e.bucket, e.dateTakenMs.toString(), e.sizeBytes.toString(), e.width.toString(), e.height.toString(), e.mimeType)
+            .joinToString("|") { encField(it) }
+        prefs(ctx).edit().putStringSet("vault", s).apply()
+    }
+    fun removeVaultEntry(ctx: Context, key: String) {
+        val s = (prefs(ctx).getStringSet("vault", emptySet()) ?: emptySet()).toMutableSet()
+        s.removeAll { it.startsWith(encField(key) + "|") }
+        prefs(ctx).edit().putStringSet("vault", s).apply()
+    }
+
+    // ---- onboarding + WebDAV backup settings (password stored Crypto-encrypted) ----
+    fun onboardingSeen(ctx: Context): Boolean = prefs(ctx).getBoolean("onboarded", false)
+    fun setOnboardingSeen(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("onboarded", v).apply()
+    fun webDavUrl(ctx: Context): String = prefs(ctx).getString("webdav_url", "") ?: ""
+    fun webDavUser(ctx: Context): String = prefs(ctx).getString("webdav_user", "") ?: ""
+    fun webDavPassword(ctx: Context): String = Crypto.decryptText(prefs(ctx).getString("webdav_pass_enc", null)) ?: ""
+    fun setWebDav(ctx: Context, url: String, user: String, password: String) {
+        prefs(ctx).edit()
+            .putString("webdav_url", url.trim())
+            .putString("webdav_user", user.trim())
+            .putString("webdav_pass_enc", if (password.isEmpty()) "" else Crypto.encryptText(password))
+            .apply()
     }
 
     // ---- AI cache: OCR text / image labels per photo key, one JSON blob per kind ----
@@ -484,6 +544,7 @@ object PhotoRepository {
 
     fun loadBitmap(ctx: Context, item: MediaItem, maxDim: Int = 1600): Bitmap? {
         if (item.isDemo) return SampleArt.bitmap(item.demoSeed ?: 0, 1200)
+        if (item.isVault) return try { Vault.loadBitmapForUri(ctx, item.uri, maxDim) } catch (_: Exception) { null }
         return try {
             if (item.isVideo) {
                 val r = MediaMetadataRetriever()
@@ -538,6 +599,7 @@ object PhotoRepository {
 
     fun loadThumbnail(ctx: Context, item: MediaItem, px: Int): Bitmap? {
         if (item.isDemo) return SampleArt.bitmap(item.demoSeed ?: 0, 600)
+        if (item.isVault) return try { Vault.loadBitmapForUri(ctx, item.uri, px) } catch (_: Exception) { null }
         return try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val bmp = ctx.contentResolver.loadThumbnail(item.uri, Size(px, px), null)
@@ -555,6 +617,14 @@ object PhotoRepository {
 
     fun exifLatLon(ctx: Context, item: MediaItem): Pair<Double, Double>? {
         if (item.isDemo || item.isVideo) return item.lat?.let { it to (item.lon ?: 0.0) }
+        if (item.isVault) {
+            val bytes = Vault.decryptBytes(ctx, item.uri.lastPathSegment ?: return null) ?: return null
+            return try {
+                val ex = ExifInterface(ByteArrayInputStream(bytes)); val out = FloatArray(2)
+                if (ex.getLatLong(out) && !(out[0] == 0f && out[1] == 0f)) out[0].toDouble() to out[1].toDouble()
+                else parseGpsManual(bytes)
+            } catch (_: Exception) { null }
+        }
         return try {
             // Cap the manual-parser buffer: GPS lives in the first segments, and
             // reading a whole (potentially huge) file could OOM — which catch(Exception) can't handle.
@@ -696,6 +766,22 @@ object PhotoRepository {
 
     fun exifInfo(ctx: Context, item: MediaItem): ExifInfo {
         if (item.isDemo) return ExifInfo(model = "Demo Camera", width = item.width, height = item.height)
+        if (item.isVault) return try {
+            val bytes = Vault.decryptBytes(ctx, item.uri.lastPathSegment ?: return ExifInfo(width = item.width, height = item.height))
+                ?: return ExifInfo(width = item.width, height = item.height)
+            val ex = ExifInterface(ByteArrayInputStream(bytes))
+            ExifInfo(
+                make = ex.getAttribute(ExifInterface.TAG_MAKE) ?: "",
+                model = ex.getAttribute(ExifInterface.TAG_MODEL) ?: "",
+                lens = ex.getAttribute("LensModel") ?: "",
+                exposure = ex.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) ?: "",
+                fNumber = ex.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { "ƒ/$it" } ?: "",
+                focal = ex.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)?.let { "${it}mm" } ?: "",
+                iso = ex.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { "ISO $it" } ?: "",
+                software = ex.getAttribute(ExifInterface.TAG_SOFTWARE) ?: "",
+                width = item.width, height = item.height
+            )
+        } catch (_: Exception) { ExifInfo(width = item.width, height = item.height) }
         return try {
             if (item.isVideo) {
                 val r = MediaMetadataRetriever()
@@ -860,44 +946,82 @@ object ThumbLoader {
 
 // face detection (People) — runs off the main thread, results feed clustering in the UI
 object FaceClusterer {
-    data class FaceHit(val item: MediaItem, val cx: Float, val cy: Float, val hist: FloatArray, val crop: Bitmap?)
+    /** quality: ML Kit eyes-open/smile score (0.5 for the framework-detector fallback). */
+    data class FaceHit(val item: MediaItem, val cx: Float, val cy: Float, val hist: FloatArray, val crop: Bitmap?, val quality: Float = 0.5f)
 
     fun detect(ctx: Context, items: List<MediaItem>, limit: Int = 80): List<FaceHit> {
         val hits = mutableListOf<FaceHit>()
-        val photos = items.filter { !it.isVideo && !it.isDemo && !it.isScreenshot }.take(limit)
-        for (item in photos) {
-            try {
-                val bmp = PhotoRepository.loadBitmap(ctx, item, 384) ?: continue
-                val rgb = if (bmp.config == Bitmap.Config.RGB_565) bmp else bmp.copy(Bitmap.Config.RGB_565, true)
-                val detector = FaceDetector(rgb.width, rgb.height, 4)
-                val faces = arrayOfNulls<FaceDetector.Face>(4)
-                val n = detector.findFaces(rgb, faces)
-                for (i in 0 until n) {
-                    val f = faces[i] ?: continue
-                    val mid = android.graphics.PointF(); f.getMidPoint(mid); val eyes = f.eyesDistance()
-                    if (eyes <= 0f) continue
-                    val cx = (mid.x / rgb.width).coerceIn(0f, 1f); val cy = (mid.y / rgb.height).coerceIn(0f, 1f)
-                    // simple colour histogram of the face patch -> crude identity signature
-                    val hist = FloatArray(12)
-                    val box = 90
-                    val x0 = (mid.x - box / 2).toInt().coerceIn(0, max(0, rgb.width - 1))
-                    val y0 = (mid.y - box / 2).toInt().coerceIn(0, max(0, rgb.height - 1))
-                    val w = min(box, rgb.width - x0); val h = min(box, rgb.height - y0)
-                    if (w > 8 && h > 8) {
-                        val patch = Bitmap.createBitmap(rgb, x0, y0, w, h)
-                        val small = Bitmap.createScaledBitmap(patch, 12, 12, true)
-                        for (y in 0 until 12) for (x in 0 until 12) {
-                            val px = small.getPixel(x, y)
-                            hist[0] += android.graphics.Color.red(px) / 255f
-                            hist[1] += android.graphics.Color.green(px) / 255f
-                            hist[2] += android.graphics.Color.blue(px) / 255f
-                            hist[3] += ((android.graphics.Color.red(px) + android.graphics.Color.green(px) + android.graphics.Color.blue(px)) / 765f)
+        val photos = items.filter { !it.isVideo && !it.isDemo && !it.isScreenshot && !it.isVault }.take(limit)
+        // ML Kit first (bounding boxes + eyes-open/smile quality); the framework
+        // FaceDetector remains the fallback when Play services/model are unavailable.
+        val mlClient = try {
+            FaceDetection.getClient(
+                FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                    .setMinFaceSize(0.15f)
+                    .build()
+            )
+        } catch (_: Exception) { null }
+        try {
+            for (item in photos) {
+                try {
+                    val bmp = PhotoRepository.loadBitmap(ctx, item, 384) ?: continue
+                    val rgb = if (bmp.config == Bitmap.Config.RGB_565) bmp else bmp.copy(Bitmap.Config.RGB_565, true)
+                    fun addHit(midX: Float, midY: Float, quality: Float) {
+                        val cx = (midX / rgb.width).coerceIn(0f, 1f); val cy = (midY / rgb.height).coerceIn(0f, 1f)
+                        // simple colour histogram of the face patch -> crude identity signature
+                        val hist = FloatArray(12)
+                        val box = 90
+                        val x0 = (midX - box / 2).toInt().coerceIn(0, max(0, rgb.width - 1))
+                        val y0 = (midY - box / 2).toInt().coerceIn(0, max(0, rgb.height - 1))
+                        val w = min(box, rgb.width - x0); val h = min(box, rgb.height - y0)
+                        if (w > 8 && h > 8) {
+                            val patch = Bitmap.createBitmap(rgb, x0, y0, w, h)
+                            val small = Bitmap.createScaledBitmap(patch, 12, 12, true)
+                            for (y in 0 until 12) for (x in 0 until 12) {
+                                val px = small.getPixel(x, y)
+                                hist[0] += android.graphics.Color.red(px) / 255f
+                                hist[1] += android.graphics.Color.green(px) / 255f
+                                hist[2] += android.graphics.Color.blue(px) / 255f
+                                hist[3] += ((android.graphics.Color.red(px) + android.graphics.Color.green(px) + android.graphics.Color.blue(px)) / 765f)
+                            }
+                            val crop = try { Bitmap.createScaledBitmap(patch, 160, 160, true) } catch (_: Exception) { null }
+                            hits += FaceHit(item, cx, cy, hist, crop, quality.coerceIn(0f, 1f))
                         }
-                        val crop = try { Bitmap.createScaledBitmap(patch, 160, 160, true) } catch (_: Exception) { null }
-                        hits += FaceHit(item, cx, cy, hist, crop)
                     }
-                }
-            } catch (_: Exception) {}
+                    var usedMl = false
+                    if (mlClient != null) {
+                        try {
+                            val faces = com.google.android.gms.tasks.Tasks.await(
+                                mlClient.process(InputImage.fromBitmap(rgb, 0)), 8, java.util.concurrent.TimeUnit.SECONDS
+                            )
+                            if (!faces.isNullOrEmpty()) {
+                                usedMl = true
+                                for (face in faces) {
+                                    val b = face.boundingBox
+                                    val q = (((face.leftEyeOpenProbability ?: 0.5f) + (face.rightEyeOpenProbability ?: 0.5f)) / 2f) * 0.7f +
+                                        (face.smilingProbability ?: 0.5f) * 0.3f
+                                    addHit(b.exactCenterX(), b.exactCenterY(), q)
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    if (!usedMl) {
+                        val detector = FaceDetector(rgb.width, rgb.height, 4)
+                        val faces = arrayOfNulls<FaceDetector.Face>(4)
+                        val n = detector.findFaces(rgb, faces)
+                        for (i in 0 until n) {
+                            val f = faces[i] ?: continue
+                            val mid = android.graphics.PointF(); f.getMidPoint(mid); val eyes = f.eyesDistance()
+                            if (eyes <= 0f) continue
+                            addHit(mid.x, mid.y, 0.5f)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        } finally {
+            try { mlClient?.close() } catch (_: Exception) {}
         }
         return hits
     }
@@ -912,7 +1036,8 @@ object FaceClusterer {
             if (g != null) g += h else groups += mutableListOf(h)
         }
         val raw = groups.map { g ->
-            val cover = g.maxByOrNull { it.crop?.width ?: 0 } ?: g.first()
+            // cover = highest-quality shot (eyes open / smiling), then largest crop
+            val cover = g.maxWithOrNull(compareBy<FaceHit> { it.quality }.thenBy { it.crop?.width ?: 0 }) ?: g.first()
             val petNamed = (cover.item.bucket + " " + cover.item.displayName).lowercase().let {
                 it.contains("pet") || it.contains("dog") || it.contains("cat")
             }

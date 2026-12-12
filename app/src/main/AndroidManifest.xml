@@ -17,7 +17,37 @@
         tools:ignore="MediaPlayback" />
     <!-- Saving edited copies lives in MediaStore (no permission needed; minSdk is 29,
          so the pre-scoped-storage WRITE_EXTERNAL_STORAGE was dead weight). -->
+    <!-- Nearby Connections (on-demand sharing): Wi-Fi/BT discovery for the
+         Nearby Share sheet only; fine location is pre-API33's discovery requirement. -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADVERTISE"
+        android:minSdkVersion="31" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_CONNECT"
+        android:minSdkVersion="31" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:minSdkVersion="31"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission
+        android:name="android.permission.ACCESS_LOCAL_NETWORK"
+        android:minSdkVersion="37" />
 
+    <!-- Cleartext allowed only because the user explicitly configures their own
+         WebDAV server URL (often a LAN/NAS http endpoint) in Settings; every
+         other network call this app makes (OSM tiles, Play services) is HTTPS. -->
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
@@ -26,7 +56,12 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.GaneshGallery"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
+
+        <!-- Download the ML Kit face model via Play services at install time when possible -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="face" />
 
         <activity
             android:name=".MainActivity"

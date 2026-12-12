@@ -129,6 +129,10 @@ class GalleryController(
     var labelMap by mutableStateOf<Map<String, String>>(emptyMap())
     var aiIndexState by mutableStateOf("idle")
     var personFavIds by mutableStateOf<Set<String>>(emptySet())
+    var ratings by mutableStateOf<Map<String, Pair<Int, Int>>>(GalleryStore.ratingsMap(appCtx))
+    var vaultVersion by mutableIntStateOf(0)
+    var vaultUnlocked by mutableStateOf(false)
+    var onboardingSeen by mutableStateOf(GalleryStore.onboardingSeen(appCtx))
     var collageItems by mutableStateOf<List<MediaItem>?>(null)
     var markupItem by mutableStateOf<MediaItem?>(null)
     var cleanupItem by mutableStateOf<MediaItem?>(null)
@@ -269,6 +273,19 @@ class GalleryController(
     fun setFav(item: MediaItem, value: Boolean) {
         GalleryStore.setFavorite(appCtx, item, value)
         refreshStoreState(invalidateVisible = false); favVersion++
+    }
+
+    fun ratingOf(item: MediaItem): Pair<Int, Int> = ratings[item.key] ?: (0 to -1)
+    fun setRating(item: MediaItem, stars: Int, color: Int) {
+        GalleryStore.setRating(appCtx, item.key, stars, color)
+        ratings = GalleryStore.ratingsMap(appCtx)
+    }
+
+    fun vaultItems(): List<MediaItem> =
+        GalleryStore.vaultEntries(appCtx).map { Vault.mediaItemFor(it) }.sortedByDescending { it.dateTakenMs }
+    fun onVaultChanged() {
+        vaultVersion++
+        refreshStoreState()
     }
 
     fun setHidden(items: List<MediaItem>, hide: Boolean) {
@@ -755,7 +772,7 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
 
     // hidden album unlock (device credential)
     val unlockLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == android.app.Activity.RESULT_OK) ctrl.hiddenUnlocked = true
+        if (res.resultCode == android.app.Activity.RESULT_OK) { ctrl.hiddenUnlocked = true; ctrl.vaultUnlocked = true }
         else Toast.makeText(ctx, "Hidden album stays locked", Toast.LENGTH_SHORT).show()
     }
     ctrl.requestUnlock = {
@@ -857,6 +874,7 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
     LiquidGlassAmbientBackground(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
         when {
+            !ctrl.onboardingSeen -> OnboardingScreen(ctrl)
             ctrl.slideshowItems != null -> SlideshowScreen(ctrl)
             ctrl.markupItem != null -> MarkupScreen(ctrl, ctrl.markupItem!!)
             ctrl.cleanupItem != null -> CleanupScreen(ctrl, ctrl.cleanupItem!!)
@@ -896,7 +914,7 @@ fun GalleryApp(initialUris: List<Uri>, incomingSeq: Int = 0, onThemeChanged: (St
             }
         }
         }
-        if (ctrl.viewerItems == null && lastViewerItems == null && ctrl.slideshowItems == null &&
+        if (ctrl.onboardingSeen && ctrl.viewerItems == null && lastViewerItems == null && ctrl.slideshowItems == null &&
             ctrl.editingItem == null && ctrl.markupItem == null && ctrl.cleanupItem == null &&
             ctrl.videoEditItem == null && ctrl.collageItems == null && ctrl.memoryEditItems == null &&
             !ctrl.detailActive && !ctrl.showSettings
@@ -1051,6 +1069,82 @@ fun FloatingTabBar(ctrl: GalleryController, modifier: Modifier = Modifier, hazeS
     }
 }
 
+// ---------------------------------------------------------------- onboarding
+
+@Composable
+fun OnboardingScreen(ctrl: GalleryController) {
+    val palette = LocalIosPalette.current
+    var page by remember { mutableIntStateOf(0) }
+    fun finish() {
+        ctrl.onboardingSeen = true
+        GalleryStore.setOnboardingSeen(ctrl.appCtx, true)
+    }
+    val pages = listOf(
+        Triple(Icons.Filled.AutoAwesome, "Your photos, beautifully organized", "Memories, people, places and albums — built automatically on your device. Nothing leaves your phone."),
+        Triple(Icons.Filled.Lock, "Private by design", "Face detection, search and editing all run on-device. Your hidden vault is encrypted with a key that never leaves this phone."),
+        Triple(Icons.Filled.PhotoLibrary, "Access your library", "Allow full access for the complete experience, or pick just a few photos. You can change this anytime in Settings.")
+    )
+    Box(Modifier.fillMaxSize().background(palette.background)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 28.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (page < pages.lastIndex) {
+                    Text(
+                        "Skip", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(CircleShape).clickable { finish() }.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                val (icon, title, body) = pages[page]
+                LiquidGlassCircleButton(onClick = {}, size = 88.dp) {
+                    Icon(icon, contentDescription = null, tint = palette.blue, modifier = Modifier.size(42.dp))
+                }
+                Spacer(Modifier.height(26.dp))
+                Text("Photos", color = palette.textPrimary, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text("GANESH GALLERY", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Spacer(Modifier.height(30.dp))
+                Text(title, color = palette.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Spacer(Modifier.height(10.dp))
+                Text(body, color = palette.textSecondary, fontSize = 16.sp, lineHeight = 23.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pages.indices.forEach { i ->
+                    Box(
+                        Modifier.size(if (i == page) 10.dp else 7.dp).clip(CircleShape)
+                            .background(if (i == page) palette.blue else palette.separator)
+                    )
+                }
+            }
+            Spacer(Modifier.height(26.dp))
+            if (page < pages.lastIndex) {
+                LiquidGlassPillButton(
+                    onClick = { page++ }, tintColor = palette.blue,
+                    modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 16.dp)
+                ) { Text("Continue", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+            } else {
+                LiquidGlassPillButton(
+                    onClick = { finish(); ctrl.requestPermission?.invoke() }, tintColor = palette.blue,
+                    modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 16.dp)
+                ) { Text("Allow Photo Access", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(12.dp))
+                LiquidGlassPillButton(
+                    onClick = { finish(); ctrl.requestPickPhotos?.invoke() },
+                    modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 16.dp)
+                ) { Text("Pick Photos…", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Explore with sample photos", color = palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).clip(CircleShape).clickable { finish() }.padding(10.dp)
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
 // ---------------------------------------------------------------- settings
 
 @Composable
@@ -1059,6 +1153,13 @@ fun SettingsScreen(ctrl: GalleryController) {
     val ctx = LocalContext.current
     val settingsScope = rememberCoroutineScope()
     var tintPct by remember { mutableFloatStateOf(ctrl.glassTint * 100f) }
+    var davUrl by remember { mutableStateOf(GalleryStore.webDavUrl(ctx)) }
+    var davUser by remember { mutableStateOf(GalleryStore.webDavUser(ctx)) }
+    var davPass by remember { mutableStateOf(GalleryStore.webDavPassword(ctx)) }
+    var davBusy by remember { mutableStateOf(false) }
+    var davProgress by remember { mutableFloatStateOf(0f) }
+    var davText by remember { mutableStateOf("") }
+    var davCancelled by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LiquidGlassCircleButton(onClick = { ctrl.showSettings = false }) {
@@ -1145,6 +1246,80 @@ fun SettingsScreen(ctrl: GalleryController) {
         }
 
         Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("Backup (WebDAV)")
+        Text(
+            "Back up your library to your own Nextcloud/NAS server. Files already present are skipped, so re-running resumes. Encrypted-vault photos are not uploaded.",
+            color = palette.textSecondary, fontSize = 13.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        GlassTextField(davUrl, { davUrl = it }, "Server URL — https://files.example.com/remote.php/dav/files/you/", Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        GlassTextField(davUser, { davUser = it }, "Username", Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        GlassTextField(davPass, { davPass = it }, "Password / app password", Modifier.fillMaxWidth(), password = true)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiquidGlassPillButton(onClick = {
+                GalleryStore.setWebDav(ctx, davUrl, davUser, davPass)
+                toast(ctx, "Backup settings saved")
+            }, modifier = Modifier.weight(1f)) {
+                Text("Save", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            LiquidGlassPillButton(onClick = {
+                if (davBusy) return@LiquidGlassPillButton
+                GalleryStore.setWebDav(ctx, davUrl, davUser, davPass)
+                davBusy = true; davText = "Connecting…"
+                settingsScope.launch {
+                    val ok = withContext(Dispatchers.IO) { WebDavBackup.testConnection(davUrl, davUser, davPass) }
+                    davBusy = false; davText = ""
+                    toast(ctx, if (ok) "Connected — folder GaneshGallery is ready" else "Couldn't connect — check URL and credentials")
+                }
+            }, modifier = Modifier.weight(1f)) {
+                Text("Test Connection", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (davBusy) {
+            androidx.compose.material3.LinearProgressIndicator(progress = { davProgress }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(davText, color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text(
+                    "Cancel", color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).clickable { davCancelled = true }.padding(6.dp)
+                )
+            }
+        } else {
+            LiquidGlassPillButton(onClick = {
+                if (davUrl.isBlank()) { toast(ctx, "Enter your WebDAV server URL first"); return@LiquidGlassPillButton }
+                GalleryStore.setWebDav(ctx, davUrl, davUser, davPass)
+                val pool = ctrl.visibleItems().filter { !it.isDemo && !it.isVault }
+                davBusy = true; davCancelled = false; davProgress = 0f; davText = "Preparing…"
+                settingsScope.launch {
+                    val done = withContext(Dispatchers.IO) {
+                        WebDavBackup.backupAll(
+                            ctx.applicationContext, pool, davUrl, davUser, davPass,
+                            onProgress = { d, t ->
+                                davProgress = if (t > 0) d.toFloat() / t else 0f
+                                davText = "Backed up $d of $t"
+                            },
+                            isCancelled = { davCancelled }
+                        )
+                    }
+                    davBusy = false; davText = ""
+                    if (done < 0) toast(ctx, "Couldn't reach the server — check URL and credentials")
+                    else toast(ctx, if (davCancelled) "Backup cancelled after $done file(s)" else "Backup complete — $done file(s) on your server")
+                }
+            }, modifier = Modifier.fillMaxWidth(), tintColor = palette.blue) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Back Up Library", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
         SettingsSection("About")
         Box(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).liquidGlass(RoundedCornerShape(20.dp), palette, elevated = true).padding(16.dp)

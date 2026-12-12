@@ -343,6 +343,7 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
     var brush by remember { mutableFloatStateOf(0.07f) }
     var saving by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
+    var autoPick by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().background(palette.background)) {
         ToolTopBar("CLEAN UP", onCancel = { ctrl.cleanupItem = null }, onDone = {
@@ -362,7 +363,7 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
 
         Box(
             Modifier.weight(1f).fillMaxWidth()
-                .pointerInput(item.key, brush) {
+                .pointerInput(item.key, brush, autoPick) {
                     fun toImage(off: Offset): Offset {
                         val bmp = src ?: return Offset(off.x / size.width, off.y / size.height)
                         val sc = min(size.width.toFloat() / bmp.width, size.height.toFloat() / bmp.height)
@@ -371,7 +372,35 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
                         return Offset(((off.x - left) / rw).coerceIn(0f, 1f), ((off.y - top) / rh).coerceIn(0f, 1f))
                     }
                     detectDragGestures(
-                        onDragStart = { off -> current = listOf(toImage(off)) },
+                        onDragStart = { off ->
+                            if (autoPick) {
+                                autoPick = false
+                                val n = toImage(off)
+                                scope.launch {
+                                    val objs = withContext(Dispatchers.IO) { AiVision.detectObjects(ctx, item) }
+                                    val hit = objs.firstOrNull { o -> n.x in o.left..o.right && n.y in o.top..o.bottom }
+                                    if (hit == null) {
+                                        toast(ctx, "No object detected there — brush it manually")
+                                    } else {
+                                        val step = (brush * 0.9f).coerceAtLeast(0.012f)
+                                        val pts = mutableListOf<Offset>()
+                                        var yy = hit.top + step / 2f
+                                        while (yy < hit.bottom - step / 2f) {
+                                            var xx = hit.left + step / 2f
+                                            while (xx < hit.right - step / 2f) {
+                                                pts += Offset(xx, yy)
+                                                xx += step
+                                            }
+                                            yy += step
+                                        }
+                                        if (pts.isNotEmpty()) strokes += pts
+                                        toast(ctx, "Marked ${hit.label} for removal — tap Done")
+                                    }
+                                }
+                            } else {
+                                current = listOf(toImage(off))
+                            }
+                        },
                         onDrag = { change, _ ->
                             change.consume()
                             current = current + toImage(change.position)
@@ -403,6 +432,11 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
         Column(Modifier.fillMaxWidth().background(palette.surface).padding(horizontal = 18.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Brush size", color = palette.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(
+                    if (autoPick) "Tap an object…" else "Auto-remove",
+                    color = if (autoPick) palette.textPrimary else palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { autoPick = !autoPick }.padding(6.dp)
+                )
                 Text("Undo", color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) }.padding(6.dp))
                 Text("Clear", color = palette.red, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
@@ -410,8 +444,11 @@ fun CleanupScreen(ctrl: GalleryController, item: MediaItem) {
             }
             RulerSlider(brush * 1000f, 20f..220f) { brush = it / 1000f }
             Text(
-                if (showHelp) "Paint over the unwanted object, then tap Done — Clean Up fills the area from surrounding pixels."
-                else "Brush over the object you want to remove, then tap Done.",
+                when {
+                    autoPick -> "Tap the object to remove — it will be detected and marked automatically."
+                    showHelp -> "Paint over the unwanted object, then tap Done — Clean Up fills the area from surrounding pixels."
+                    else -> "Brush over the object you want to remove, then tap Done. Or use Auto-remove and tap it."
+                },
                 color = palette.textSecondary, fontSize = 12.sp
             )
         }

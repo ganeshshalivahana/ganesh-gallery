@@ -59,6 +59,12 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-image-labeling:16.0.8")
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     implementation("com.google.mlkit:object-detection:17.0.2")
+    // ML Kit face detection (eyes-open/smile/bounding boxes): People quality + Best Shots + face blur
+    implementation("com.google.android.gms:play-services-mlkit-face-detection:17.1.0")
+    // ML Kit document scanner (Play Services UI): edge-crop/enhance document capture
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    // Nearby Connections: real phone-to-phone album/photo sharing without a server
+    implementation("com.google.android.gms:play-services-nearby:19.0.0")
     // Real backdrop blur for Liquid Glass bars/sheets
     implementation("dev.chrisbanes.haze:haze-android:1.5.3")
     testImplementation(libs.junit)

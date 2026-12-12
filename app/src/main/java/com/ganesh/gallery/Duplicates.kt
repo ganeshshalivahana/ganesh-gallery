@@ -95,3 +95,68 @@ object DuplicateFinder {
     fun sharpest(ctx: Context, group: List<MediaItem>): MediaItem =
         group.maxByOrNull { sharpness(ctx, it) } ?: group.first()
 }
+
+/**
+ * "More Like This" visual similarity: 4×4×4 RGB histogram intersection +
+ * ML Kit label overlap (existing on-device index) + same person/bucket.
+ * Runs on IO; candidates are capped so it stays snappy.
+ */
+object VisualSimilarity {
+
+    fun colorHist(ctx: Context, item: MediaItem): FloatArray? {
+        val bmp = PhotoRepository.loadThumbnail(ctx, item, 64) ?: return null
+        return try {
+            val hist = FloatArray(64)
+            val w = bmp.width; val h = bmp.height
+            if (w < 4 || h < 4) return null
+            val stepX = maxOf(1, w / 32); val stepY = maxOf(1, h / 32)
+            var n = 0
+            var y = 0
+            while (y < h) {
+                var x = 0
+                while (x < w) {
+                    val c = bmp.getPixel(x, y)
+                    val idx = ((Color.red(c) shr 6) shl 4) or ((Color.green(c) shr 6) shl 2) or (Color.blue(c) shr 6)
+                    hist[idx]++
+                    n++
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (n > 0) for (i in hist.indices) hist[i] /= n
+            hist
+        } catch (_: Exception) { null }
+    }
+
+    private fun intersection(a: FloatArray, b: FloatArray): Float {
+        var s = 0f
+        for (i in a.indices) s += minOf(a[i], b[i])
+        return s
+    }
+
+    fun findSimilar(ctx: Context, target: MediaItem, items: List<MediaItem>, ctrl: GalleryController, limit: Int = 60): List<MediaItem> {
+        val targetHist = colorHist(ctx, target) ?: return emptyList()
+        val targetLabels = ctrl.labelsForItem(target).map { it.lowercase() }.toSet()
+        val targetPeople = ctrl.people.filter { p -> p.items.any { it.key == target.key } }.map { it.id }.toSet()
+        val candidates = items.filter { it.key != target.key && !it.isVideo && !it.isDemo && !it.isVault }.take(300)
+        val scored = candidates.mapNotNull { cand ->
+            val hist = colorHist(ctx, cand) ?: return@mapNotNull null
+            val labels = ctrl.labelsForItem(cand).map { it.lowercase() }.toSet()
+            val jaccard = if (targetLabels.isEmpty() && labels.isEmpty()) 0f
+                else {
+                    val inter = targetLabels.count { it in labels }
+                    val union = (targetLabels + labels).size.coerceAtLeast(1)
+                    inter.toFloat() / union
+                }
+            val samePerson = targetPeople.isNotEmpty() && ctrl.people.any { p ->
+                p.id in targetPeople && p.items.any { it.key == cand.key }
+            }
+            var score = intersection(targetHist, hist) * 30f + jaccard * 40f
+            if (cand.bucket == target.bucket) score += 10f
+            if (samePerson) score += 20f
+            if (ctrl.isFav(cand)) score += 5f
+            cand to score
+        }
+        return scored.filter { it.second > 8f }.sortedByDescending { it.second }.take(limit).map { it.first }
+    }
+}

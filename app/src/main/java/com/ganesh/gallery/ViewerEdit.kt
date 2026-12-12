@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -462,7 +463,8 @@ fun ViewerScreen(ctrl: GalleryController, sourceItems: List<MediaItem>) {
                             }
                             ToolIcon(Icons.Outlined.Info, "Info", palette.textPrimary) { showInfo = true }
                             ToolIcon(Icons.Filled.Tune, "Edit", palette.textPrimary) {
-                                if (item.isVideo) ctrl.videoEditItem = item
+                                if (item.isVault) toast(ctx, "Restore this photo from the Vault to edit it")
+                                else if (item.isVideo) ctrl.videoEditItem = item
                                 else ctrl.editingItem = item
                             }
                         }
@@ -525,14 +527,31 @@ fun ViewerScreen(ctrl: GalleryController, sourceItems: List<MediaItem>) {
         }
         if (confirmDelete) {
             GlassConfirmDialog(
-                title = if (ctrl.viewerFromTrash) "Delete Permanently?" else "Delete Photo?",
-                message = if (ctrl.viewerFromTrash) "This photo will be permanently deleted from your device. This can't be undone."
-                else "This photo will move to Recently Deleted for 30 days. You can recover it from the Recently Deleted album.",
+                title = when {
+                    item.isVault -> "Delete from Vault?"
+                    ctrl.viewerFromTrash -> "Delete Permanently?"
+                    else -> "Delete Photo?"
+                },
+                message = when {
+                    item.isVault -> "This photo will be permanently deleted from your encrypted vault. This can't be undone."
+                    ctrl.viewerFromTrash -> "This photo will be permanently deleted from your device. This can't be undone."
+                    else -> "This photo will move to Recently Deleted for 30 days. You can recover it from the Recently Deleted album."
+                },
                 confirmLabel = "Delete", destructive = true,
                 onDismiss = { confirmDelete = false },
                 onConfirm = {
                     confirmDelete = false
-                    if (ctrl.viewerFromTrash) {
+                    if (item.isVault) {
+                        val entry = Vault.entryForUri(ctx, item.uri)
+                        val idx = currentIdx
+                        currentList = currentList.filter { it.key != item.key }
+                        scope.launch {
+                            withContext(Dispatchers.IO) { entry?.let { Vault.deleteEntry(ctx, it) } }
+                            ctrl.onVaultChanged()
+                            if (currentList.isEmpty()) ctrl.closeViewer()
+                            else pagerState.scrollToPage(minOf(idx, currentList.lastIndex))
+                        }
+                    } else if (ctrl.viewerFromTrash) {
                         ctrl.requestPermanentDelete?.invoke(listOf(item))
                         currentList = currentList.filter { it.key != item.key }
                         scope.launch { if (currentList.isEmpty()) ctrl.closeViewer() else pagerState.scrollToPage(minOf(currentIdx, currentList.lastIndex)) }
@@ -596,6 +615,18 @@ fun ZoomablePage(
             }
         } else {
             val bmp = bitmap
+            // Ambient glow: the photo itself, blurred and darkened, fills the frame
+            // behind the letterboxed image (no-op blur below API 31, still darkened).
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer { alpha = 0.55f; scaleX = 1.15f; scaleY = 1.15f }
+                        .then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(64.dp) else Modifier),
+                    contentScale = ContentScale.Crop
+                )
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
+            }
             Box(
                 Modifier.fillMaxSize()
                     .pointerInput(item.key) {
@@ -909,6 +940,36 @@ fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Un
                 DetailRow("Objects", desc)
             }
             if (trashDaysLeft != null) DetailRow("Days Left", "$trashDaysLeft days in Recently Deleted")
+            if (!item.isVault) {
+                Spacer(Modifier.height(14.dp))
+                Text("Rating", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                val (stars, colorLabel) = ctrl.ratingOf(item)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    for (i in 1..5) {
+                        Icon(
+                            if (i <= stars) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = "$i stars",
+                            tint = if (i <= stars) Color(0xFFFF9F0A) else palette.textSecondary.copy(alpha = 0.5f),
+                            modifier = Modifier.size(34.dp).padding(3.dp).clip(CircleShape).clickable {
+                                ctrl.setRating(item, if (i == stars) 0 else i, colorLabel)
+                            }
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    val colorNames = listOf("Red", "Yellow", "Green", "Blue", "Purple")
+                    val colorVals = listOf(Color(0xFFFF3B30), Color(0xFFFFCC00), Color(0xFF34C759), Color(0xFF0A84FF), Color(0xFFBF5AF2))
+                    colorVals.forEachIndexed { idx, cv ->
+                        Box(
+                            Modifier.size(26.dp).clip(CircleShape).background(cv)
+                                .border(if (colorLabel == idx) 2.5.dp else 0.dp, palette.textPrimary, CircleShape)
+                                .clickable { ctrl.setRating(item, stars, if (colorLabel == idx) -1 else idx) }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (colorLabel in 0..4) colorNames[colorLabel] else "No label", color = palette.textSecondary, fontSize = 13.sp)
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Text("Actions", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             MenuRow(Icons.Outlined.Folder, "Add to Album") { onAlbumPicker() }
@@ -927,10 +988,10 @@ fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Un
                 ctrl.setFav(item, !isFav)
             }
             if (!ctrl.viewerFromTrash) {
-                MenuRow(if (isHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (isHidden) "Unhide Photo" else "Hide Photo") {
+                if (!item.isVault) MenuRow(if (isHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (isHidden) "Unhide Photo" else "Hide Photo") {
                     ctrl.setHidden(listOf(item), !isHidden); onDismiss()
                 }
-                MenuRow(Icons.Filled.ContentCopy, "Duplicate Photo") {
+                if (!item.isVault) MenuRow(Icons.Filled.ContentCopy, "Duplicate Photo") {
                     scope.launch {
                         val uri = withContext(Dispatchers.IO) { PhotoRepository.duplicateItem(ctx, item) }
                         if (uri != null) { toast(ctx, "Duplicate saved to Pictures"); ctrl.reload() } else toast(ctx, "Couldn't duplicate this photo")
@@ -941,6 +1002,46 @@ fun PhotoInfoSheet(ctrl: GalleryController, item: MediaItem, onDismiss: () -> Un
                 MenuRow(Icons.Filled.Restore, "Recover Photo") { ctrl.restoreFromTrash(listOf(item.key)); ctrl.reload(); onDismiss() }
             }
             MenuRow(Icons.Filled.Slideshow, "Play Slideshow") { onSlideshow() }
+            if (!item.isVideo && !item.isDemo) {
+                MenuRow(Icons.Outlined.AutoAwesome, "More Like This") {
+                    onDismiss()
+                    scope.launch {
+                        val results = withContext(Dispatchers.IO) {
+                            VisualSimilarity.findSimilar(ctx, item, ctrl.visibleItems(), ctrl)
+                        }
+                        if (results.isEmpty()) toast(ctx, "No similar photos found")
+                        else {
+                            ctrl.closeViewer()
+                            ctrl.openDetail("More Like This", "${results.size} photos", results, "similar")
+                        }
+                    }
+                }
+            }
+            if (item.isVault) {
+                MenuRow(Icons.Filled.Restore, "Restore to Photos") {
+                    val entry = Vault.entryForUri(ctx, item.uri)
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { entry?.let { Vault.restore(ctx, it) } ?: false }
+                        ctrl.onVaultChanged(); ctrl.reload(force = true)
+                        toast(ctx, if (ok) "Restored to your photo library" else "Couldn't restore this photo")
+                        onDismiss(); ctrl.closeViewer()
+                    }
+                }
+            } else if (!item.isVideo && !item.isDemo && !ctrl.viewerFromTrash) {
+                MenuRow(Icons.Filled.Lock, "Move to Encrypted Vault") {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { Vault.moveToVault(ctx, item) }
+                        if (ok) {
+                            ctrl.onVaultChanged(); ctrl.reload(force = true)
+                            toast(ctx, "Moved to encrypted vault")
+                            onDismiss(); ctrl.closeViewer()
+                        } else {
+                            toast(ctx, "Couldn't move to vault (original may be owned by another app)")
+                            onDismiss()
+                        }
+                    }
+                }
+            }
             MenuRow(Icons.Outlined.DateRange, "Adjust Date & Time") { adjustDateTime(ctx, item, ctrl) }
             Spacer(Modifier.height(24.dp))
         }
@@ -985,6 +1086,19 @@ fun ViewerMoreSheet(
         Text("${fmtDateShort(item.dateTakenMs)} • ${item.bucket}", color = palette.textSecondary, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         Column(Modifier.verticalScroll(rememberScrollState())) {
+          if (item.isVault) {
+            MenuRow(Icons.Filled.Restore, "Restore to Photos") {
+                val entry = Vault.entryForUri(ctx, item.uri)
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { entry?.let { Vault.restore(ctx, it) } ?: false }
+                    ctrl.onVaultChanged(); ctrl.reload(force = true)
+                    toast(ctx, if (ok) "Restored to your photo library" else "Couldn't restore this photo")
+                    onDismiss(); ctrl.closeViewer()
+                }
+            }
+            MenuRow(Icons.Filled.Slideshow, "Play Slideshow") { onSlideshow() }
+            MenuRow(Icons.Filled.DeleteForever, "Delete from Vault", destructive = true) { onDelete() }
+          } else {
             MenuRow(Icons.Outlined.Share, "Share…") { onShare() }
             MenuRow(Icons.Filled.OpenInNew, "Open With…") { PhotoActions.openWith(ctx, item) }
             if (!item.isVideo) {
@@ -1001,10 +1115,40 @@ fun ViewerMoreSheet(
                 }
             }
             MenuRow(Icons.Filled.Slideshow, "Play Slideshow") { onSlideshow() }
+            if (!item.isVideo && !item.isDemo) {
+                MenuRow(Icons.Outlined.AutoAwesome, "More Like This") {
+                    onDismiss()
+                    scope.launch {
+                        val results = withContext(Dispatchers.IO) {
+                            VisualSimilarity.findSimilar(ctx, item, ctrl.visibleItems(), ctrl)
+                        }
+                        if (results.isEmpty()) toast(ctx, "No similar photos found")
+                        else {
+                            ctrl.closeViewer()
+                            ctrl.openDetail("More Like This", "${results.size} photos", results, "similar")
+                        }
+                    }
+                }
+            }
             if (!fromTrash) {
                 MenuRow(if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (isFav) "Remove from Favorites" else "Add to Favorites") { ctrl.setFav(item, !isFav) }
                 MenuRow(Icons.Outlined.Folder, "Add to Album") { onAlbumPicker() }
                 MenuRow(Icons.Filled.VisibilityOff, "Hide Photo") { onHideToggle() }
+                if (!item.isVideo && !item.isDemo) {
+                    MenuRow(Icons.Filled.Lock, "Move to Encrypted Vault") {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { Vault.moveToVault(ctx, item) }
+                            if (ok) {
+                                ctrl.onVaultChanged(); ctrl.reload(force = true)
+                                toast(ctx, "Moved to encrypted vault")
+                                onDismiss(); ctrl.closeViewer()
+                            } else {
+                                toast(ctx, "Couldn't move to vault (original may be owned by another app)")
+                                onDismiss()
+                            }
+                        }
+                    }
+                }
                 MenuRow(Icons.Filled.ContentCopy, "Duplicate") {
                     scope.launch {
                         val uri = withContext(Dispatchers.IO) { PhotoRepository.duplicateItem(ctx, item) }
@@ -1033,6 +1177,7 @@ fun ViewerMoreSheet(
                 MenuRow(Icons.Filled.Restore, "Recover") { ctrl.restoreFromTrash(listOf(item.key)); ctrl.reload(); onDismiss() }
                 MenuRow(Icons.Filled.DeleteForever, "Delete Permanently", destructive = true) { onDelete() }
             }
+          }
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -1122,6 +1267,8 @@ fun SlideshowScreen(ctrl: GalleryController) {
         }
     }
     var showCast by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableFloatStateOf(-1f) }
+    var exportCancelled by remember { mutableStateOf(false) }
     var presentation by remember { mutableStateOf<PhotoPresentation?>(null) }
     DisposableEffect(Unit) {
         onDispose {
@@ -1171,6 +1318,34 @@ fun SlideshowScreen(ctrl: GalleryController) {
                     Text("${index + 1} of ${items.size} • ${fmtDateShort(item.dateTakenMs)}", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
                 }
                 Spacer(Modifier.weight(1f))
+                LiquidGlassCircleButton(onClick = {
+                    if (exportProgress < 0f) {
+                        exportCancelled = false
+                        exportProgress = 0f
+                        val exportItems = items
+                        val exportMusic = if (musicOn && songs.isNotEmpty()) songs[songIndex % songs.size].uri else null
+                        val exportTitle = title
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                VideoRender.renderMemoriesMovie(
+                                    ctx, exportItems, exportTitle, exportMusic,
+                                    onProgress = { p -> exportProgress = p },
+                                    isCancelled = { exportCancelled }
+                                )
+                            }
+                            exportProgress = -1f
+                            if (saved != null) {
+                                toast(ctx, "Movie saved to Movies/GaneshGallery")
+                                ctrl.reload(force = true)
+                            } else if (!exportCancelled) {
+                                toast(ctx, "Couldn't export this movie")
+                            }
+                        }
+                    }
+                }) {
+                    Icon(Icons.Filled.Movie, contentDescription = "Export Movie", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(8.dp))
                 LiquidGlassCircleButton(onClick = { showCast = true }) {
                     Icon(Icons.Filled.Cast, contentDescription = "Cast", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
@@ -1262,6 +1437,24 @@ fun SlideshowScreen(ctrl: GalleryController) {
             }
         }
     }
+    if (exportProgress >= 0f) {
+        GlassDialog(onDismiss = { exportCancelled = true }) {
+            Text("Exporting movie…", color = palette.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("Rendering your memories into a video. This can take a minute for long slideshows.", color = palette.textSecondary, fontSize = 13.sp)
+            Spacer(Modifier.height(16.dp))
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { exportProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("${(exportProgress.coerceIn(0f, 1f) * 100).toInt()}%", color = palette.textSecondary, fontSize = 13.sp)
+            Spacer(Modifier.height(14.dp))
+            LiquidGlassPillButton(onClick = { exportCancelled = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Cancel", color = palette.blue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- editor
@@ -1315,7 +1508,159 @@ fun multiplyMatrices(a: FloatArray, b: FloatArray): FloatArray {
     return out
 }
 
-fun applyEdits(src: Bitmap, rotationSteps: Int, flipH: Boolean, flipV: Boolean, straighten: Float, brightness: Int, contrast: Int, saturation: Int, filter: String, cropAspect: String): Bitmap {
+/** Blend a color matrix toward identity by [amount] (1 = full filter, 0 = no filter). */
+fun blendMatrixWithIdentity(m: FloatArray, amount: Float): FloatArray {
+    if (amount >= 1f) return m
+    val identity = floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)
+    val a = amount.coerceIn(0f, 1f)
+    return FloatArray(20) { i -> m[i] * a + identity[i] * (1f - a) }
+}
+
+fun applyGrainVignette(src: Bitmap, grain: Float, vignette: Float): Bitmap {
+    if (grain <= 0.001f && vignette <= 0.001f) return src
+    val w = src.width; val h = src.height
+    val out = src.copy(Bitmap.Config.ARGB_8888, true)
+    val pixels = IntArray(w * h)
+    out.getPixels(pixels, 0, w, 0, 0, w, h)
+    val cx = w / 2f; val cy = h / 2f
+    val maxDist = kotlin.math.sqrt(cx * cx + cy * cy).coerceAtLeast(1f)
+    val rnd = kotlin.random.Random(42)
+    val grainAmp = grain.coerceIn(0f, 1f) * 64f
+    val vigAmp = vignette.coerceIn(0f, 1f)
+    for (y in 0 until h) {
+        val dy = (y - cy) / maxDist
+        for (x in 0 until w) {
+            val idx = y * w + x
+            val c = pixels[idx]
+            val dx = (x - cx) / maxDist
+            val d2 = dx * dx + dy * dy
+            val vig = 1f - vigAmp * d2 * d2 * 0.85f
+            val noise = if (grainAmp > 0f) (rnd.nextFloat() - 0.5f) * 2f * grainAmp else 0f
+            val r = (android.graphics.Color.red(c) * vig + noise).toInt().coerceIn(0, 255)
+            val g = (android.graphics.Color.green(c) * vig + noise).toInt().coerceIn(0, 255)
+            val b = (android.graphics.Color.blue(c) * vig + noise).toInt().coerceIn(0, 255)
+            pixels[idx] = android.graphics.Color.argb(android.graphics.Color.alpha(c), r, g, b)
+        }
+    }
+    out.setPixels(pixels, 0, w, 0, 0, w, h)
+    return out
+}
+
+/** Grayscale mask (white = subject) from a segmentation foreground bitmap's alpha channel. */
+fun subjectMaskFromFg(src: Bitmap, fg: Bitmap): Bitmap {
+    val scaled = if (fg.width != src.width || fg.height != src.height)
+        Bitmap.createScaledBitmap(fg, src.width, src.height, true) else fg
+    val w = src.width; val h = src.height
+    val pixels = IntArray(w * h)
+    scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+    val out = IntArray(w * h)
+    for (i in pixels.indices) {
+        val a = android.graphics.Color.alpha(pixels[i])
+        out[i] = android.graphics.Color.argb(a, a, a, a)
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+fun invertMask(mask: Bitmap): Bitmap {
+    val w = mask.width; val h = mask.height
+    val pixels = IntArray(w * h)
+    mask.getPixels(pixels, 0, w, 0, 0, w, h)
+    val out = IntArray(w * h)
+    for (i in pixels.indices) {
+        val a = 255 - android.graphics.Color.red(pixels[i])
+        out[i] = android.graphics.Color.argb(255, a, a, a)
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/** Heuristic sky mask: blue-dominant pixels in the upper frame, feathered by row. */
+fun buildSkyMask(src: Bitmap): Bitmap {
+    val w = src.width; val h = src.height
+    val pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    val out = IntArray(w * h)
+    for (y in 0 until h) {
+        val rowFade = (1f - (y.toFloat() / h) / 0.62f).coerceIn(0f, 1f)
+        for (x in 0 until w) {
+            val idx = y * w + x
+            val c = pixels[idx]
+            val r = android.graphics.Color.red(c); val g = android.graphics.Color.green(c); val b = android.graphics.Color.blue(c)
+            val blueness = ((b - r).toFloat() / 255f).coerceIn(0f, 1f)
+            val notTooDark = if (b + g + r < 90) 0.35f else 1f
+            val a = (blueness * rowFade * notTooDark * 255f).toInt().coerceIn(0, 255)
+            out[idx] = android.graphics.Color.argb(255, a, a, a)
+        }
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/** Apply brightness/contrast/saturation only where [mask] (white = apply) is set. */
+fun applySelectiveAdjust(src: Bitmap, maskIn: Bitmap, brightness: Int, contrast: Int, saturation: Int): Bitmap {
+    if (brightness == 0 && contrast == 0 && saturation == 0) return src
+    val mask = if (maskIn.width != src.width || maskIn.height != src.height)
+        Bitmap.createScaledBitmap(maskIn, src.width, src.height, true) else maskIn
+    val adjusted = applyEdits(src, 0, false, false, 0f, brightness, contrast, saturation, "Original", "Free")
+    val w = src.width; val h = src.height
+    val srcPx = IntArray(w * h); src.getPixels(srcPx, 0, w, 0, 0, w, h)
+    val adjPx = IntArray(w * h); adjusted.getPixels(adjPx, 0, w, 0, 0, w, h)
+    val maskPx = IntArray(w * h); mask.getPixels(maskPx, 0, w, 0, 0, w, h)
+    val out = IntArray(w * h)
+    for (i in srcPx.indices) {
+        val a = android.graphics.Color.red(maskPx[i]) / 255f
+        if (a <= 0f) { out[i] = srcPx[i]; continue }
+        if (a >= 1f) { out[i] = adjPx[i]; continue }
+        val s = srcPx[i]; val t = adjPx[i]
+        fun blend(sv: Int, tv: Int) = (sv * (1f - a) + tv * a).toInt().coerceIn(0, 255)
+        out[i] = android.graphics.Color.argb(
+            android.graphics.Color.alpha(s),
+            blend(android.graphics.Color.red(s), android.graphics.Color.red(t)),
+            blend(android.graphics.Color.green(s), android.graphics.Color.green(t)),
+            blend(android.graphics.Color.blue(s), android.graphics.Color.blue(t))
+        )
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/**
+ * Portrait depth v2: background blur masked by the segmentation subject alpha
+ * (feathered), instead of the radial falloff around the detected face.
+ */
+fun applyPortraitBlurV2(src: Bitmap, fg: Bitmap, strength: Float): Bitmap {
+    if (strength <= 0.01f) return src
+    val factor = (1f - strength * 0.93f).coerceIn(0.05f, 1f)
+    val sw = (src.width * factor).roundToInt().coerceAtLeast(8)
+    val sh = (src.height * factor).roundToInt().coerceAtLeast(8)
+    val tiny = Bitmap.createScaledBitmap(src, sw, sh, true)
+    val blurred = Bitmap.createScaledBitmap(tiny, src.width, src.height, true)
+    val out = blurred.copy(Bitmap.Config.ARGB_8888, true)
+    // subject layer: src kept only where the (feathered) mask alpha is opaque
+    var mask = subjectMaskFromFg(src, fg)
+    val mw = max(8, src.width / 4); val mh = max(8, src.height / 4)
+    mask = Bitmap.createScaledBitmap(Bitmap.createScaledBitmap(mask, mw, mh, true), src.width, src.height, true)
+    val layer = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    val lc = Canvas(layer)
+    lc.drawBitmap(src, 0f, 0f, null)
+    val mp = Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN) }
+    lc.drawBitmap(mask, 0f, 0f, mp)
+    Canvas(out).drawBitmap(layer, 0f, 0f, null)
+    return out
+}
+
+fun makeNoiseBitmap(size: Int): Bitmap {
+    val rnd = kotlin.random.Random(1234)
+    val pixels = IntArray(size * size)
+    for (i in pixels.indices) {
+        val v = rnd.nextInt(256)
+        pixels[i] = android.graphics.Color.argb(255, v, v, v)
+    }
+    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+}
+
+fun applyEdits(
+    src: Bitmap, rotationSteps: Int, flipH: Boolean, flipV: Boolean, straighten: Float,
+    brightness: Int, contrast: Int, saturation: Int, filter: String, cropAspect: String,
+    filterAmount: Float = 1f, grain: Float = 0f, vignette: Float = 0f
+): Bitmap {
     var bmp = src
     if (flipH || flipV || rotationSteps != 0 || straighten != 0f) {
         val m = android.graphics.Matrix().apply {
@@ -1332,9 +1677,9 @@ fun applyEdits(src: Bitmap, rotationSteps: Int, flipH: Boolean, flipV: Boolean, 
             try { Bitmap.createBitmap(rotated, x, y, cw, ch) } catch (_: Exception) { rotated }
         } else rotated
     }
-    val needsColor = brightness != 0 || contrast != 0 || saturation != 0 || filter != "Original"
+    val needsColor = brightness != 0 || contrast != 0 || saturation != 0 || (filter != "Original" && filterAmount > 0.001f)
     if (needsColor) {
-        val combined = multiplyMatrices(filterMatrix(filter), adjustColorMatrix(brightness, contrast, saturation))
+        val combined = multiplyMatrices(blendMatrixWithIdentity(filterMatrix(filter), filterAmount), adjustColorMatrix(brightness, contrast, saturation))
         val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(combined) }
@@ -1350,6 +1695,7 @@ fun applyEdits(src: Bitmap, rotationSteps: Int, flipH: Boolean, flipV: Boolean, 
         val x = (bmp.width - cw) / 2; val y = (bmp.height - ch) / 2
         if (cw != bmp.width || ch != bmp.height) bmp = Bitmap.createBitmap(bmp, x, y, cw, ch)
     }
+    if (grain > 0.001f || vignette > 0.001f) bmp = applyGrainVignette(bmp, grain, vignette)
     return bmp
 }
 
@@ -1367,6 +1713,10 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
     var saturation by remember { mutableIntStateOf(0) }
     var autoEnhance by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("Original") }
+    var filterAmount by remember { mutableFloatStateOf(1f) }
+    var grainAmount by remember { mutableFloatStateOf(0f) }
+    var vignetteAmount by remember { mutableFloatStateOf(0f) }
+    var selectiveRegion by remember { mutableStateOf("Off") }
     var rotationSteps by remember { mutableIntStateOf(0) }
     var flipH by remember { mutableStateOf(false) }
     var flipV by remember { mutableStateOf(false) }
@@ -1388,13 +1738,42 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
     val portraitPreview by produceState<Bitmap?>(null, item.key, (portraitDepth * 20).toInt(), faceCenter) {
         if (portraitDepth > 0.02f) {
             val s = PhotoRepository.loadBitmap(ctx, item, 900)
-            value = s?.let { applyPortraitBlur(it, portraitDepth, faceCenter.first, faceCenter.second) }
+            val fg = if (s != null) AiVision.segmentSubject(ctx, item) else null
+            value = s?.let {
+                if (fg != null) applyPortraitBlurV2(it, fg, portraitDepth)
+                else applyPortraitBlur(it, portraitDepth, faceCenter.first, faceCenter.second)
+            }
+        }
+    }
+    // Selective preview: filter-only base, then region-masked adjust baked into the bitmap.
+    val selectiveActive = selectiveRegion != "Off"
+    val effBrightness0 = if (autoEnhance) brightness + 6 else brightness
+    val effContrast0 = if (autoEnhance) contrast + 12 else contrast
+    val effSaturation0 = saturation + (if (autoEnhance) 22 else 0) + (if (portraitActive) ((portraitIntensity - 50f) / 2f).toInt() else 0)
+    val selectivePreview by produceState<Bitmap?>(null, item.key, selectiveRegion, effBrightness0, effContrast0, effSaturation0, filter, filterAmount, (portraitDepth * 20).toInt()) {
+        val anyAdj = effBrightness0 != 0 || effContrast0 != 0 || effSaturation0 != 0
+        if (selectiveRegion != "Off" && anyAdj) {
+            val s900 = PhotoRepository.loadBitmap(ctx, item, 900)
+            if (s900 != null) {
+                val base = applyEdits(s900, 0, false, false, 0f, 0, 0, 0, filter, "Free", filterAmount)
+                val mask = when (selectiveRegion) {
+                    "Subject" -> AiVision.segmentSubject(ctx, item)?.let { subjectMaskFromFg(base, it) }
+                    "Background" -> AiVision.segmentSubject(ctx, item)?.let { invertMask(subjectMaskFromFg(base, it)) }
+                    "Sky" -> buildSkyMask(base)
+                    else -> null
+                }
+                var result = if (mask != null) applySelectiveAdjust(base, mask, effBrightness0, effContrast0, effSaturation0) else null
+                if (result != null && portraitDepth > 0.02f) {
+                    result = applyPortraitBlur(result, portraitDepth, faceCenter.first, faceCenter.second)
+                }
+                value = result
+            }
         }
     }
 
     val yellow = Color(0xFFFFD60A)
     val accentText = if (palette.isDark) yellow else Color(0xFF9A7B00)
-    val modified = brightness != 0 || contrast != 0 || saturation != 0 || autoEnhance || portraitActive || filter != "Original" || rotationSteps != 0 || flipH || flipV || straighten != 0f || cropAspect != "Free"
+    val modified = brightness != 0 || contrast != 0 || saturation != 0 || autoEnhance || portraitActive || filter != "Original" || filterAmount < 0.999f || grainAmount > 0.001f || vignetteAmount > 0.001f || selectiveRegion != "Off" || rotationSteps != 0 || flipH || flipV || straighten != 0f || cropAspect != "Free"
     val effBrightness = if (autoEnhance) brightness + 6 else brightness
     val effContrast = if (autoEnhance) contrast + 12 else contrast
     val effSaturation = saturation + (if (autoEnhance) 22 else 0) + (if (portraitActive) ((portraitIntensity - 50f) / 2f).toInt() else 0)
@@ -1407,15 +1786,16 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
     androidx.activity.compose.BackHandler { tryClose() }
     fun resetAll() {
         brightness = 0; contrast = 0; saturation = 0; autoEnhance = false
-        filter = "Original"; portraitActive = false; portraitLighting = "Natural"
+        filter = "Original"; filterAmount = 1f; grainAmount = 0f; vignetteAmount = 0f; selectiveRegion = "Off"
+        portraitActive = false; portraitLighting = "Natural"
         rotationSteps = 0; flipH = false; flipV = false; straighten = 0f; cropAspect = "Free"
     }
     fun undoCurrent() {
         when (tab) {
             "Crop" -> straighten = 0f
-            "Styles" -> { filter = "Original"; portraitActive = false }
+            "Styles" -> { filter = "Original"; filterAmount = 1f; grainAmount = 0f; vignetteAmount = 0f; portraitActive = false }
             "Portrait" -> { portraitActive = false; portraitLighting = "Natural"; filter = "Original" }
-            "Tools" -> { brightness = 0; contrast = 0; saturation = 0 }
+            "Tools" -> { brightness = 0; contrast = 0; saturation = 0; selectiveRegion = "Off" }
             else -> when (selectedTool) {
                 "Exposure" -> brightness = 0
                 "Contrast" -> contrast = 0
@@ -1430,8 +1810,29 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
         saving = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                val edited0 = applyEdits(s, rotationSteps, flipH, flipV, straighten, effBrightness, effContrast, effSaturation, filter, cropAspect)
-                val edited = if (portraitDepth > 0.02f) applyPortraitBlur(edited0, portraitDepth, faceCenter.first, faceCenter.second) else edited0
+                // Full-resolution save: re-decode up to 4096px for the export instead of
+                // saving the 1600px preview bitmap (falls back to the preview if it fails).
+                val full = PhotoRepository.loadBitmap(ctx, item, 4096) ?: s
+                val selective = selectiveRegion != "Off"
+                var edited = applyEdits(
+                    full, rotationSteps, flipH, flipV, straighten,
+                    if (selective) 0 else effBrightness, if (selective) 0 else effContrast, if (selective) 0 else effSaturation,
+                    filter, cropAspect, filterAmount, grainAmount, vignetteAmount
+                )
+                if (selective && (effBrightness != 0 || effContrast != 0 || effSaturation != 0)) {
+                    val mask = when (selectiveRegion) {
+                        "Subject" -> AiVision.segmentSubject(ctx, item)?.let { subjectMaskFromFg(edited, it) }
+                        "Background" -> AiVision.segmentSubject(ctx, item)?.let { invertMask(subjectMaskFromFg(edited, it)) }
+                        "Sky" -> buildSkyMask(edited)
+                        else -> null
+                    }
+                    if (mask != null) edited = applySelectiveAdjust(edited, mask, effBrightness, effContrast, effSaturation)
+                }
+                if (portraitDepth > 0.02f) {
+                    val fg = AiVision.segmentSubject(ctx, item)
+                    edited = if (fg != null) applyPortraitBlurV2(edited, fg, portraitDepth)
+                    else applyPortraitBlur(edited, portraitDepth, faceCenter.first, faceCenter.second)
+                }
                 PhotoRepository.saveBitmapCopy(ctx, edited, item.baseName)
             }
             saving = false
@@ -1531,7 +1932,15 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                 androidx.compose.material3.CircularProgressIndicator(color = palette.blue)
             } else {
                 val ratio = aspectRatioOf(cropAspect)
-                val combined = multiplyMatrices(filterMatrix(filter), adjustColorMatrix(effBrightness, effContrast, effSaturation))
+                val combined = multiplyMatrices(
+                    blendMatrixWithIdentity(filterMatrix(filter), filterAmount),
+                    adjustColorMatrix(if (selectiveActive) 0 else effBrightness, if (selectiveActive) 0 else effContrast, if (selectiveActive) 0 else effSaturation)
+                )
+                val previewBmp = if (showOriginal) s
+                    else if (selectiveActive) selectivePreview ?: s
+                    else if (portraitDepth > 0.02f) portraitPreview ?: s
+                    else s
+                val noiseBmp = remember(item.key) { makeNoiseBitmap(256) }
                 Box(
                     Modifier.then(if (ratio > 0f) Modifier.fillMaxWidth().aspectRatio(ratio) else Modifier.fillMaxSize())
                         .pointerInput(item.key) {
@@ -1544,15 +1953,32 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
-                        bitmap = (if (portraitDepth > 0.02f) portraitPreview ?: s else s).asImageBitmap(), contentDescription = "Editing ${item.displayName}",
+                        bitmap = previewBmp.asImageBitmap(), contentDescription = "Editing ${item.displayName}",
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             rotationZ = rotationSteps * 90f + straighten
                             scaleX = if (flipH) -1f else 1f
                             scaleY = if (flipV) -1f else 1f
                         },
                         contentScale = if (ratio > 0f) ContentScale.Crop else ContentScale.Fit,
-                        colorFilter = if (showOriginal) null else ColorFilter.colorMatrix(ComposeColorMatrix(combined))
+                        colorFilter = if (showOriginal || selectiveActive) null else ColorFilter.colorMatrix(ComposeColorMatrix(combined))
                     )
+                    if (!showOriginal && vignetteAmount > 0.001f) {
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.radialGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = (vignetteAmount * 0.8f).coerceIn(0f, 0.85f)))
+                                )
+                            )
+                        )
+                    }
+                    if (!showOriginal && grainAmount > 0.001f) {
+                        Image(
+                            bitmap = noiseBmp.asImageBitmap(), contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            alpha = (grainAmount * 0.45f).coerceIn(0f, 0.6f)
+                        )
+                    }
                     if (cropAspect != "Free" || tab == "Crop") {
                         Box(Modifier.fillMaxSize()) {
                             ComposeCanvas(Modifier.fillMaxSize()) {
@@ -1575,7 +2001,7 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
         }
 
         // controls + bottom tab pill
-        Box(Modifier.fillMaxWidth().height(216.dp).background(palette.surface).padding(horizontal = 18.dp, vertical = 12.dp)) {
+        Box(Modifier.fillMaxWidth().height(if (tab == "Styles") 380.dp else 216.dp).background(palette.surface).padding(horizontal = 18.dp, vertical = 12.dp)) {
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                     when (tab) {
@@ -1616,7 +2042,8 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                             }
                         }
                         "Styles" -> {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 6.dp)) {
+                          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            LazyRow(Modifier.height(116.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 6.dp)) {
                                 items(EditFilters) { f ->
                                     val sel = f == filter
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(72.dp).clip(RoundedCornerShape(14.dp)).clickable {
@@ -1636,6 +2063,10 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                                     }
                                 }
                             }
+                            EditSliderRow("Intensity", "${(filterAmount * 100).roundToInt()}%", filterAmount * 100f, 0f..100f) { filterAmount = it / 100f }
+                            EditSliderRow("Grain", "${(grainAmount * 100).roundToInt()}%", grainAmount * 100f, 0f..100f) { grainAmount = it / 100f }
+                            EditSliderRow("Vignette", "${(vignetteAmount * 100).roundToInt()}%", vignetteAmount * 100f, 0f..100f) { vignetteAmount = it / 100f }
+                          }
                         }
                         "Crop" -> {
                             Column {
@@ -1671,6 +2102,18 @@ fun EditScreen(ctrl: GalleryController, item: MediaItem) {
                                     ToolChipBtn(Icons.Filled.Draw, "Markup") { ctrl.editingItem = null; ctrl.markupItem = item }
                                     ToolChipBtn(Icons.Filled.AutoFixHigh, "Clean Up") { ctrl.editingItem = null; ctrl.cleanupItem = item }
                                     ToolChipBtn(Icons.Filled.Refresh, "Reset All") { resetAll() }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    if (selectiveRegion == "Off") "Selective edit — adjust sliders below apply to the whole photo"
+                                    else "Selective edit — sliders apply only to: $selectiveRegion",
+                                    color = palette.textSecondary, fontSize = 12.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    ToolChipBtn(Icons.Filled.Person, "Subject", selectiveRegion == "Subject") { selectiveRegion = if (selectiveRegion == "Subject") "Off" else "Subject" }
+                                    ToolChipBtn(Icons.Filled.Landscape, "Sky", selectiveRegion == "Sky") { selectiveRegion = if (selectiveRegion == "Sky") "Off" else "Sky" }
+                                    ToolChipBtn(Icons.Filled.Image, "Background", selectiveRegion == "Background") { selectiveRegion = if (selectiveRegion == "Background") "Off" else "Background" }
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 EditSliderRow("Brightness", "$effBrightness", effBrightness.toFloat(), -60f..60f) { brightness = it.toInt() }
